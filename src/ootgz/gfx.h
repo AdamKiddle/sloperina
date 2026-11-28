@@ -46,7 +46,8 @@
 #define GFX_ICON_ADD '\x09'  /* gz's green + (list_icons.png tile 0): a custom watch */
 #define GFX_ICON_RIGHT '\x0B' /* arrow_icons.png tiles 2 and 3 (0x0A is the newline, so skipped) */
 #define GFX_ICON_LEFT '\x0C'
-#define GFX_ICON_LOCK '\x80' /* single-cell padlock; 0x7F is reserved for invisible panel sizing */
+#define GFX_ICON_LOCK '\x80' /* single-cell padlock (locked); 0x7F is reserved for invisible panel sizing */
+#define GFX_ICON_UNLOCK '\x81' /* single-cell padlock (unlocked) */
 #define GFX_ICON_FOLDER_ADD '\x10'
 #define GFX_ICON_FOLDER_REMOVE '\x11'
 #define GFX_ICON_FOLDER_UP '\x12'
@@ -59,7 +60,7 @@
 /* the game's picture of an item (the game's style only, nativeui.c): two cells, GFX_PICTURE then its
  * number (gameimage.h's GAMEPIC_*) as GFX_PICTURE_ID(n) */
 #define GFX_PICTURE '\x0E'
-/* only ever read as the character after GFX_PICTURE, so its range can overlap others (0x80 is GFX_ICON_LOCK) */
+/* only ever read as the character after GFX_PICTURE, so its range can overlap others (0x80/0x81 are lock icons) */
 #define GFX_PICTURE_BASE 0x81
 #define GFX_PICTURE_MAX (0x100 - GFX_PICTURE_BASE) /* pictures numbered under this */
 #define GFX_PICTURE_ID(n) ((char)(GFX_PICTURE_BASE + (n)))

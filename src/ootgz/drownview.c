@@ -299,6 +299,9 @@ static int active = -1;     /* the counter running now (its index in the info), 
 static int last_index = -1; /* the node index of the last one that ran */
 static int since = 1000;    /* frames since one ran */
 static int jumps;           /* the cucco's jumps this time in the water */
+static bool drown_locked;
+static int drown_lock_index = -1; /* counter node index frozen, or -1 until one starts */
+static float drown_lock_value;    /* value held at node + 0x20 */
 /* The counters count the game's own time (two a frame for a horse; a cucco's AI runs every other frame), so what they
  * say is turned into frames by how much the running one has gone on each frame lately */
 #define RATE_FRAMES 32
@@ -318,20 +321,63 @@ void drownview_watch(uintptr_t actor)
   if (actor == watched)
     return;
   watched = actor, active = -1, last_index = -1, since = 1000, jumps = 0, n_rate = 0, rate_at = 0;
+  drown_locked = false, drown_lock_index = -1;
   if (actor)
     log_printf("drown watch: %#lx", (unsigned long)actor);
 }
 
 uintptr_t drownview_watched(void) { return watched; }
 
+bool drownview_is_locked(void) { return drown_locked; }
+
+bool drownview_lock_set(bool on)
+{
+  if (!on) {
+    drown_locked = false;
+    drown_lock_index = -1;
+    return true;
+  }
+  info_t *in = watched ? info_of(watched) : 0;
+  if (!in || in->kind == DV_NONE)
+    return false;
+  uintptr_t unit = in->kind == DV_HORSE ? in->back_unit : in->unit;
+  drown_locked = true;
+  drown_lock_index = -1;
+  if (active >= 0 && active < in->n_counters && counter_ok(&in->counters[active], unit)) {
+    const counter_t *c = &in->counters[active];
+    drown_lock_index = c->index;
+    memcpy(&drown_lock_value, (const void *)(c->node + FRAME_COUNT_NOW), 4);
+  }
+  return true;
+}
+
 static void watch_step(void)
 {
   info_t *in = info_of(watched);
   if (!in || in->kind == DV_NONE)
     return;
+  uintptr_t unit = in->kind == DV_HORSE ? in->back_unit : in->unit;
+  int locked_slot = -1;
+  if (drown_locked && drown_lock_index >= 0) {
+    for (int i = 0; i < in->n_counters; i++) {
+      counter_t *c = &in->counters[i];
+      if (c->index == drown_lock_index && counter_ok(c, unit) &&
+          sys_mapped(c->node + FRAME_COUNT_NOW, 4, SYS_PERM_R | SYS_PERM_W)) {
+        memcpy((void *)(c->node + FRAME_COUNT_NOW), &drown_lock_value, 4);
+        c->quiet = 0;
+        c->last = drown_lock_value;
+        locked_slot = i;
+        break;
+      }
+    }
+  }
   int best = -1;
   for (int i = 0; i < in->n_counters; i++) {
     counter_t *c = &in->counters[i];
+    if (i == locked_slot) {
+      best = i;
+      continue;
+    }
     float left, len, v;
     if (!counter_read(in, c, &left, &len))
       continue;
@@ -345,16 +391,20 @@ static void watch_step(void)
       jumps = 0; /* in the water again */
     c->quiet = changed ? 0 : c->quiet + 1;
     c->last = v;
-    if (c->quiet <= 1 && (best < 0 || c->quiet < in->counters[best].quiet))
+    if (locked_slot < 0 && c->quiet <= 1 && (best < 0 || c->quiet < in->counters[best].quiet))
       best = i;
   }
   /* a jump's air time runs inside the jump: the jump it is */
-  if (best >= 0 && in->kind == DV_CUCCO && in->counters[best].index == CUCCO_JUMP_AIR)
+  if (locked_slot < 0 && best >= 0 && in->kind == DV_CUCCO && in->counters[best].index == CUCCO_JUMP_AIR)
     for (int i = 0; i < in->n_counters; i++)
       if (in->counters[i].index == CUCCO_JUMP && in->counters[i].quiet <= 1)
         best = i;
+  if (drown_locked && drown_lock_index < 0 && best >= 0) {
+    drown_lock_index = in->counters[best].index;
+    drown_lock_value = in->counters[best].last;
+  }
   active = best;
-  if (best >= 0 && in->counters[best].delta < 8) { /* (not a counter starting again) */
+  if (best >= 0 && locked_slot < 0 && in->counters[best].delta < 8) { /* (not a counter starting again) */
     rate_of[rate_at] = in->counters[best].delta;
     rate_at = (rate_at + 1) % RATE_FRAMES;
     if (n_rate < RATE_FRAMES)
@@ -496,6 +546,39 @@ void drownview_text(int which, char *buf, int len)
         snprintf(buf, len, "%.0f", (double)back);
       break;
   }
+}
+
+bool drownview_address(uintptr_t *addr, int *mw_type)
+{
+  info_t *in = watched ? info_of(watched) : 0;
+  if (!in || in->kind == DV_NONE)
+    return false;
+  uintptr_t unit = in->kind == DV_HORSE ? in->back_unit : in->unit;
+  if (active >= 0 && active < in->n_counters && counter_ok(&in->counters[active], unit)) {
+    *addr = in->counters[active].node + FRAME_COUNT_NOW;
+    *mw_type = MW_F32;
+    return true;
+  }
+  for (int i = 0; i < in->n_counters; i++) {
+    if (last_index >= 0 && in->counters[i].index == last_index && counter_ok(&in->counters[i], unit)) {
+      *addr = in->counters[i].node + FRAME_COUNT_NOW;
+      *mw_type = MW_F32;
+      return true;
+    }
+  }
+  for (int i = 0; i < in->n_counters; i++) {
+    if (counter_ok(&in->counters[i], unit)) {
+      *addr = in->counters[i].node + FRAME_COUNT_NOW;
+      *mw_type = MW_F32;
+      return true;
+    }
+  }
+  if (unit) {
+    *addr = unit;
+    *mw_type = MW_X64;
+    return true;
+  }
+  return false;
 }
 
 /* --- where it comes back --------------------------------------------------------------------------------------- */

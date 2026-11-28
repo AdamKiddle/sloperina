@@ -38,6 +38,7 @@ bool interactview_has_part(uintptr_t actor, int part);
 void interactview_door_watch(uintptr_t door);
 uintptr_t interactview_door_watched(void);
 void interactview_door_text(char *buf, int len);
+bool interactview_door_address(uintptr_t *addr);
 /* the door's actions, each once, then the door goes on as it does: open it (its attention sender reserved for a
  * moment by the door itself, as an NPC does: the game's own opening, wherever Link is), and shut it now, even with
  * Link (or anyone) in the half disc that holds it open (once its counts are found: set to 0, with nobody counted near

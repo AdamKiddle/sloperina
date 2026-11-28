@@ -9,6 +9,7 @@
 
 /* the seconds into the day (0..86399); false when there's no clock (not in play, or not known for this build) */
 bool tod_get(uint32_t *seconds);
+bool tod_address(uintptr_t *addr);
 /* the clock set, as the game's ExecuteWmSetTime does; false when there's no clock */
 bool tod_set(uint32_t seconds);
 extern bool tod_frozen; /* the clock held at tod_frozen_at (set while ticked) */

@@ -409,6 +409,18 @@ static void text_axis(menu_item_t *it, char *buf, int len)
   }
 }
 
+static void text_js_height(menu_item_t *it, char *buf, int len)
+{
+  char val[32];
+  watch_text(W_JS_HEIGHT, val, sizeof(val));
+  snprintf(buf, len, TF("jump height: %s"), val);
+}
+
+static void act_js_height_reset(menu_item_t *it)
+{
+  gfx_notice(js_height_reset() ? "jump height reset to maximum" : "jump height unavailable or read-only");
+}
+
 /* link > position's x / y / z: d-left/right move Link by the step (L held: ten steps), from where he is, so he isn't
  * put on a grid. The number is his position in steps; the value shown, metres. */
 static const char *const step_names[] = { "0.01", "0.1", "1", "10" };
@@ -597,19 +609,23 @@ static void build_link(void)
   }
   menu_add_return(&m_link_actions);
 
-  menu_init(&m_link, "link", 18);
+  menu_init(&m_link, "link", 19);
   menu_add_submenu(&m_link, "status", &m_link_status);
   menu_add_submenu(&m_link, "scene interaction", &m_link_scene);
   menu_add_submenu(&m_link, "position", &m_link_position);
   menu_add_submenu(&m_link, "actions", &m_link_actions);
   menu_add_submenu(&m_link, "equips", &m_equips);
   lank_menu_add(&m_link); /* beta (lank.c) */
+  menu_item_t *reset_js = menu_add_action(&m_link, "reset jump height", act_js_height_reset, 0);
+  if (reset_js)
+    reset_js->hint = "L: set the threshold to maximum once (also {reset_jump})";
   menu_add_return(&m_link);
   /* what can only be read, under return after a blank line */
   add_blank_line(&m_link);
   menu_add_heading(&m_link, "position");
   for (int axis = 0; axis < 3; axis++)
     menu_add_text(&m_link, text_axis, axis);
+  menu_add_text(&m_link, text_js_height, 0);
   menu_end_group(&m_link);
   menu_add_text(&m_link, text_age, 0);
   menu_add_text(&m_link, text_map, 0);
@@ -1822,34 +1838,24 @@ static void act_lag_reset(menu_item_t *it)
 
 /* --- watches: the list ------------------------------------------------------------------------------ */
 
-static void act_js_height_reset(menu_item_t *it)
-{
-  gfx_notice(js_height_reset() ? "jump height reset to maximum" : "jump height unavailable or read-only");
-}
-
-static bool get_js_height_lock(menu_item_t *it) { return js_height_lock; }
-static void set_js_height_lock(menu_item_t *it, bool on)
-{
-  js_height_lock = on;
-  if (on && !js_height_reset())
-    gfx_notice("jump height lock: waiting for writable player");
-}
-
 /* A row of the list, gz's buttons: the red cross (remove); the wrench (show the value in debug >
- * memory) when it has an address; the label (rename it with gz's keyboard); the type switch; then
- * the value and the arrows that move it up or down the list. d-left/right picks a button, L presses
- * it (the type: the next one). it->data = the row's index in watch_list.
+ * memory) when it has an address; the padlock (freeze/unfreeze its value) when lockable; the label
+ * (rename it with gz's keyboard); the type switch; then the value and the arrows that move it up or
+ * down the list. d-left/right picks a button, L presses it (the type: the next one). it->data = the
+ * row's index in watch_list.
  * The checkbox after the cross shows or hides the watch on screen without taking it off the list.
- * Columns in the line: cross 0, checkbox 2, wrench 5, label 7, type 20, value 28, arrows. */
-enum { PART_REMOVE, PART_SHOW, PART_WRENCH, PART_LABEL, PART_TYPE, PART_UP, PART_DOWN };
+ * Columns in the line: cross 0, checkbox 2, wrench 5, lock 7, label 9, type 22, value 30, arrows. */
+enum { PART_REMOVE, PART_SHOW, PART_WRENCH, PART_LOCK, PART_LABEL, PART_TYPE, PART_UP, PART_DOWN };
 #define MAX_ROW_PARTS 8
 #define WATCH_LABEL_SIZE 24
 #define WATCH_LABEL_W 12 /* the label's column ("%-12.12s" in watch_row) */
-#define ROW_VALUE_W 20
+#define WATCH_TYPE_W 5   /* inner width of "< ... >" (fits "flags" without shifting columns) */
+#define ROW_VALUE_W 12
 #define COL_SHOW 2       /* the checkbox (two cells): shown in the on-screen box or not */
 #define COL_WRENCH 5
-#define COL_LABEL 7
-#define COL_VALUE 28
+#define COL_LOCK 7
+#define COL_LABEL 9
+#define COL_VALUE 30
 #define COL_UP (COL_VALUE + ROW_VALUE_W + 1)
 #define COL_DOWN (COL_UP + 2)
 
@@ -1863,6 +1869,8 @@ static int row_parts(const watch_entry_t *entry, int *parts)
   parts[count++] = PART_SHOW;
   if (watch_entry_has_address(entry))
     parts[count++] = PART_WRENCH;
+  if (watch_entry_can_lock(entry))
+    parts[count++] = PART_LOCK;
   parts[count++] = PART_LABEL;
   if (n_types)
     parts[count++] = PART_TYPE;
@@ -1889,12 +1897,24 @@ static void watch_row(menu_item_t *it, char *buf, int len)
   char label[WATCH_LABEL_SIZE], value[48];
   int n_types, current;
   const char *const *types = watch_entry_types(entry, &n_types, &current);
-  watch_entry_display_label(entry, label, sizeof(label));
+  watch_entry_label(entry, label, sizeof(label));
   watch_entry_text(entry, value, sizeof(value));
-  snprintf(buf, len, "%c%c %c %-12.12s %s%-3s%s %-*.*s %c %c", entry->hidden ? GFX_CHECK_OFF : GFX_CHECK_ON,
-           GFX_WIDE_REST, watch_entry_has_address(entry) ? GFX_ICON_WRENCH : ' ', label, n_types ? "< " : "  ",
-           n_types ? types[current] : "", n_types ? " >" : "  ", ROW_VALUE_W, ROW_VALUE_W, value, GFX_ICON_UP,
-           GFX_ICON_DOWN);
+  char lock_icon = watch_entry_can_lock(entry) ? (watch_entry_is_locked(entry) ? GFX_ICON_LOCK : GFX_ICON_UNLOCK) : ' ';
+  char type_col[WATCH_TYPE_W + 3];
+  if (n_types) {
+    const char *t = types[current];
+    int tlen = (int)strlen(t);
+    if (tlen > WATCH_TYPE_W)
+      tlen = WATCH_TYPE_W;
+    int lpad = (WATCH_TYPE_W - tlen) / 2;
+    int rpad = WATCH_TYPE_W - tlen - lpad;
+    snprintf(type_col, sizeof(type_col), "<%*s%.*s%*s>", lpad, "", tlen, t, rpad, "");
+  } else {
+    snprintf(type_col, sizeof(type_col), "%*s", WATCH_TYPE_W + 2, "");
+  }
+  snprintf(buf, len, "%c%c %c %c %-12.12s %s %-*.*s %c %c", entry->hidden ? GFX_CHECK_OFF : GFX_CHECK_ON,
+           GFX_WIDE_REST, watch_entry_has_address(entry) ? GFX_ICON_WRENCH : ' ', lock_icon, label, type_col,
+           ROW_VALUE_W, ROW_VALUE_W, value, GFX_ICON_UP, GFX_ICON_DOWN);
 }
 
 /* where the chosen button is in the line (the line starts with the cross: "x " + the row text) */
@@ -1913,9 +1933,13 @@ static bool watch_cursor(menu_item_t *it, const char *line, int *start, int *len
       *start = COL_WRENCH;
       *len = 1;
       return true;
+    case PART_LOCK:
+      *start = COL_LOCK;
+      *len = 1;
+      return true;
     case PART_LABEL: {
       char label[WATCH_LABEL_SIZE];
-      watch_entry_display_label(&watch_list[it->data], label, sizeof(label));
+      watch_entry_label(&watch_list[it->data], label, sizeof(label));
       *start = COL_LABEL;
       *len = clamp_int((int)strlen(label), 1, WATCH_LABEL_W);
       return true;
@@ -1980,7 +2004,7 @@ static void watch_press(menu_item_t *it, int part)
     return;
   watch_entry_t *entry = &watch_list[index];
   char label[WATCH_LABEL_SIZE];
-  watch_entry_display_label(entry, label, sizeof(label));
+  watch_entry_label(entry, label, sizeof(label));
   int button = row_part(it);
   switch (button) {
     case PART_REMOVE:
@@ -2000,6 +2024,12 @@ static void watch_press(menu_item_t *it, int part)
         gfx_logf("%s: not in memory right now", label);
       break;
     }
+    case PART_LOCK:
+      if (watch_toggle_lock(index))
+        gfx_logf("%s %s", label, watch_entry_is_locked(entry) ? "locked" : "unlocked");
+      else
+        gfx_logf("%s: can't lock right now", label);
+      break;
     case PART_LABEL:
       osk_open("watch label", entry->label[0] ? entry->label : label, OSK_MAX, watch_renamed, index);
       break;
@@ -2256,13 +2286,6 @@ static void fill_watches(void)
   menu_add_heading(&m_watches, "watches");
   add_watch_rows();
   add_watch_tools(on_tools, tools_part);
-  menu_add_heading(&m_watches, "jump height");
-  menu_item_t *reset_js = menu_add_action(&m_watches, "reset jump height", act_js_height_reset, 0);
-  if (reset_js)
-    reset_js->hint = "L: set the threshold to maximum once (also {reset_jump})";
-  menu_item_t *lock_js = menu_add_check(&m_watches, "lock jump height", get_js_height_lock, set_js_height_lock, 0);
-  if (lock_js)
-    lock_js->hint = "Keep maximum height each frame; off after restarting";
   menu_add_heading(&m_watches, "timer");
   menu_add_action(&m_watches, "start/stop timer", act_timer_toggle, 0);
   menu_add_action(&m_watches, "reset timer", act_timer_reset, 0);
@@ -2284,7 +2307,7 @@ void watches_sync(void)
 
 static void build_watches(void)
 {
-  menu_init(&m_watches, "watches", WATCH_ROWS + 19);  /* the watches, their 2 arrows, the rest */
+  menu_init(&m_watches, "watches", WATCH_ROWS + 16);  /* the watches, their 2 arrows, the rest */
   fill_watches();
   menu_init(&m_watch_add, "known watches", W_COUNT + 1);
   m_watch_add.parent = &m_watches; /* opened from the folder button */
