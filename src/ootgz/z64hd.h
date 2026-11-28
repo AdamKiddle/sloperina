@@ -271,6 +271,14 @@ struct z64hd_build {
   /* a UI screen's phase: the high u16 of the u32 at screen+ui_screen_phase (0 closed, 1 opening, 2 open; the
    * item wheel ShortCut_00 takes the stick only at 2) */
   uint32_t ui_screen_phase;
+  /* Held-actor & BSA action restore (memfile.c): ActorLink::set(link, actor, flags), LifterComponent::drop(lifter,
+   * reason, s0, s1), LifterComponent::forceLift(lifter, link, &key, flag), player_lift_anim(link_actor, link), and
+   * BSAComponent::setActionVerb(bsa, req_0x60, flag) (FINDINGS 9.22). 0: not known for this build */
+  uint32_t actor_link_set;
+  uint32_t lifter_drop;
+  uint32_t lifter_force_lift;
+  uint32_t player_lift_anim;
+  uint32_t bsa_set_action_verb;
   struct z64hd_link_path link_paths[5];
 };
 
