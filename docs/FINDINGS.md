@@ -2777,7 +2777,7 @@ Player packs) runs `ExecutePlayerReactionPreAbyss` and the event `DmF_SY_FallDow
   `actor Npc_Hylia_Zelda_Child` does the same in front of Zelda. The boot event fields
   (`Sequence_ReservedBootEventName`, `EventStarterName`) start an event only through a map load with a real
   `StartPos` starter, so they can't do this.
-### 9.48 Held actors (Lifter / Liftable), ModelComponent alpha fade, and Cucco drown restore (1.1.1; 1.0.0 in brackets; disassembly verified)
+### 9.50 Held actors (Lifter / Liftable), ModelComponent alpha fade, and Cucco drown restore (1.1.1; 1.0.0 in brackets; disassembly verified)
 - **Lifter & Liftable components:** Link's `PlayerLifterComponent` is `[[link+0x270]+0x2C8]` (vtable `main+0x4B4E6C8`,
   base `LifterComponent` `0x4B4C648`); a liftable actor's `LiftableComponent` is `[[actor+0x270]+0x2C0]`.
   - `lifter+0x2B0` (`u32`): state (`0` Nothing, `1` Setup, `2` BindWithLiftable, `3` OnlyLifting; `(s & ~1) == 2` is
