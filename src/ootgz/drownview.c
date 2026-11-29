@@ -352,7 +352,7 @@ static uintptr_t find_rebind_actor(uint64_t id, const char *pack)
   if (!pack || !pack[0])
     return 0;
   actor_near_t near_list[16];
-  int n = actors_near(3.0f, near_list, 16);
+  int n = actors_near(15.0f, near_list, 16);
   for (int i = 0; i < n; i++) {
     const char *p = actor_pack_name(near_list[i].actor);
     if (p && str_eq(p, pack))
@@ -793,8 +793,9 @@ void drownview_frame(void)
   bool loading = memfile_loading();
   bool in_load = loading || was_loading;
   actor_read_t a;
+  bool watched_running = false;
   if (watched) {
-    if (!actor_read(watched, &a) || !a.running) {
+    if (!actor_read(watched, &a) || a.state >= 7u) {
       if (in_load && (watched_id || watched_pack[0])) {
         watched = 0;
         watched_rebind = REBIND_FRAMES;
@@ -803,8 +804,10 @@ void drownview_frame(void)
         drownview_watch(0);
         remove_drown_watches();
       }
-    } else if (was_loading && !loading) {
-      reset_watch_history(watched);
+    } else {
+      watched_running = a.running;
+      if (was_loading && !loading)
+        reset_watch_history(watched);
     }
   } else if (watched_id || watched_pack[0]) {
     if (!has_drown_watches()) {
@@ -816,6 +819,7 @@ void drownview_frame(void)
       if (found && drownview_kind(found) != DV_NONE) {
         watched = found;
         watched_rebind = 0;
+        watched_running = true;
         reset_watch_history(found);
         log_printf("drown watch: rebound %#lx (id %#lx)", (unsigned long)found, (unsigned long)watched_id);
       } else if (--watched_rebind <= 0) {
@@ -828,7 +832,7 @@ void drownview_frame(void)
   }
   for (int i = 0; i < n_shown; i++) {
     if (shown[i].actor) {
-      if (!actor_read(shown[i].actor, &a) || !a.running) {
+      if (!actor_read(shown[i].actor, &a) || a.state >= 7u) {
         if (in_load && (shown[i].id || shown[i].pack[0])) {
           shown[i].actor = 0;
           shown[i].rebind = REBIND_FRAMES;
@@ -850,7 +854,7 @@ void drownview_frame(void)
   was_loading = loading;
   static uint32_t last_frame;
   uint32_t frame = z64hd_game ? frame_counter() : 0;
-  if (watched && frame != last_frame) /* only frames the game ran (frame advance holds it, the pause screen...) */
+  if (watched && watched_running && frame != last_frame) /* only frames the game ran (frame advance holds it, the pause screen...) */
     watch_step();
   last_frame = frame;
 }

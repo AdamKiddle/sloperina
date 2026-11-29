@@ -28,6 +28,7 @@ static bool      fake_lifter_drop(uintptr_t lifter, int reason, float s0, float 
 static bool      fake_lifter_force_lift(uintptr_t lifter, void *link, const char *const *key, bool flag);
 static void      fake_player_lift_anim(uintptr_t link_actor, void *link);
 static int       fake_bsa_set_action_verb(uintptr_t bsa, const void *req, bool flag);
+static void      fake_ai_controller_update(uintptr_t ctrl, float dt0, float dt1);
 
 static struct z64hd_build test_build;
 const struct z64hd_build *z64hd_game = &test_build;
@@ -51,6 +52,7 @@ uintptr_t z64hd_main;
 #define OFF_LIFTER_FORCE_LIFT 0x2000u
 #define OFF_PLAYER_LIFT_ANIM  0x2100u
 #define OFF_BSA_SET_VERB      0x2200u
+#define OFF_AI_CTRL_UPDATE    0x2300u
 
 static uintptr_t function_at(uint32_t off)
 {
@@ -71,6 +73,7 @@ static uintptr_t function_at(uint32_t off)
   if (off == OFF_LIFTER_FORCE_LIFT) return (uintptr_t)fake_lifter_force_lift;
   if (off == OFF_PLAYER_LIFT_ANIM) return (uintptr_t)fake_player_lift_anim;
   if (off == OFF_BSA_SET_VERB) return (uintptr_t)fake_bsa_set_action_verb;
+  if (off == OFF_AI_CTRL_UPDATE) return (uintptr_t)fake_ai_controller_update;
   assert(off == OFF_CAMERA_SNAP);
   return (uintptr_t)fake_camera_snap;
 }
@@ -682,6 +685,38 @@ static void fake_player_lift_anim(uintptr_t link_actor_arg, void *link)
   (void)link_actor_arg;
   lift_anim_calls++;
   last_lift_anim_actor = ((const uint64_t *)link)[1];
+}
+
+static int       ai_ctrl_update_calls;
+static uintptr_t last_ai_ctrl_target;
+static uintptr_t sim_intseq_bsa, sim_intseq_winfo;
+static uint8_t   sim_intseq_saw_in_water, sim_intseq_saw_vflag_cleared;
+
+static void fake_ai_controller_update(uintptr_t ctrl, float dt0, float dt1)
+{
+  (void)dt0; (void)dt1;
+  ai_ctrl_update_calls++;
+  last_ai_ctrl_target = ctrl;
+  if (sim_intseq_winfo && sim_intseq_bsa) {
+    uint16_t f1d0 = 0;
+    float depth = 0.0f;
+    memcpy(&f1d0, (const void *)(sim_intseq_winfo + 0x1D0), 2);
+    uint8_t f190 = *(const uint8_t *)(sim_intseq_winfo + 0x190);
+    memcpy(&depth, (const void *)(sim_intseq_winfo + 0x120), 4);
+    if ((f1d0 & 1u) && (f190 & 1u) && depth > 50.0f) {
+      sim_intseq_saw_in_water = 1;
+      uintptr_t slot0 = sys_ptr(sim_intseq_bsa + BSA_ACTION_SLOTS);
+      assert(slot0);
+      assert(!(*(const uint8_t *)(slot0 + BSA_SLOT_FLAGS) & 2u));
+      uint32_t cur = 0;
+      memcpy(&cur, (const void *)(slot0 + 0x4C), 4);
+      if (cur < 282u && !(*(const uint8_t *)(sim_intseq_bsa + 0x4B0u + (size_t)cur * 16u + 9u) & 8u))
+        sim_intseq_saw_vflag_cleared = 1;
+      uint32_t c11a = 0x11Au, verb_d = ACTION_VERB_DROWN;
+      memcpy((void *)(slot0 + 0x28), &c11a, 4);
+      memcpy((void *)(slot0 + 0x4C), &verb_d, 4);
+    }
+  }
 }
 
 static int fake_bsa_set_action_verb(uintptr_t bsa, const void *req, bool flag)
@@ -2886,27 +2921,28 @@ static void test_cucco_drown_fade_respawn_timers(void)
   memcpy(c1 + A_HOME_POS, c1_home, 12);
   memcpy(c1 + A_ROT, rot_id, 36);
 
-  /* C1 model fade state: mid-fade out */
+  /* C1 model fade state: mid-fade out (vis+0xB0 bit 4 = hidden, bit 2 = normal visible) */
   float alpha = 0.35f, step = 1.0f / 6.0f;
   uint32_t fflags = 0xC8u;
   memcpy(c1_model + MODEL_ALPHA, &alpha, 4);
   memcpy(c1_model + MODEL_FADE_STEP, &step, 4);
   memcpy(c1_model + MODEL_FADE_FLAGS, &fflags, 4);
   c1_model[MODEL_FADE_ACTIVE] = 1;
-  c1_vis[VIS_FADE_FLAGS] = 0x04;
+  c1_vis[VIS_FADE_FLAGS] = 0x14;
 
-  /* C1 BSA controller + unit + nodes */
+  /* C1 BSA controller + unit + nodes (unit+0x20 = local BB, unit+0x88 bitmap: 0 = entered/active, 1 = left) */
   memcpy(c1_bsa + BSA_CUR_VERB, &verb_drown, 4);
   p = (uintptr_t)c1_hold; memcpy(c1_bsa + BSA_ACTION_HOLDER, &p, 8);
   p = (uintptr_t)c1_ctrl; memcpy(c1_hold + 0x80, &p, 8);
   p = (uintptr_t)c1;      memcpy(c1_ctrl + 0x1F0, &p, 8);
-  p = (uintptr_t)c1_ctrl_bb; memcpy(c1_ctrl + 0x1F8, &p, 8);
   memcpy(c1_ctrl + 0x168, &cnt1, 4); p = (uintptr_t)c1_defs; memcpy(c1_ctrl + 0x170, &p, 8);
   c1_units[0] = (uintptr_t)c1_unit;
   memcpy(c1_ctrl + 0x18, &cnt1, 4); p = (uintptr_t)c1_units; memcpy(c1_ctrl + 0x20, &p, 8);
-  p = (uintptr_t)c1_def; memcpy(c1_unit + 0x10, &p, 8);
+  p = (uintptr_t)c1_def;     memcpy(c1_unit + 0x10, &p, 8);
+  p = (uintptr_t)c1_ctrl_bb; memcpy(c1_unit + 0x20, &p, 8);
   memcpy(c1_unit + 0x60, &n140, 4); p = (uintptr_t)c1_node_ptrs; memcpy(c1_unit + 0x68, &p, 8);
   memcpy(c1_unit + 0x80, &n140, 4); p = (uintptr_t)c1_bmp; memcpy(c1_unit + 0x88, &p, 8);
+  memset(c1_bmp, 0xFF, sizeof(c1_bmp));
   p = (uintptr_t)ctrl_s32_names;  memcpy(c1_ctrl_bb + 0x098, &cnt1, 4); memcpy(c1_ctrl_bb + 0x0A0, &p, 8);
   p = (uintptr_t)c1_lwc;          memcpy(c1_ctrl_bb + 0x0A8, &cnt1, 4); memcpy(c1_ctrl_bb + 0x0B0, &p, 8);
   p = (uintptr_t)ctrl_bool_names; memcpy(c1_ctrl_bb + 0x188, &cnt1, 4); memcpy(c1_ctrl_bb + 0x190, &p, 8);
@@ -2919,11 +2955,11 @@ static void test_cucco_drown_fade_respawn_timers(void)
     nd[0x58] = 0;
     c1_node_ptrs[idxs[i]] = (uintptr_t)nd;
   }
-  /* Mark C1 node 14 (SINK) counting at 22.5 */
+  /* Mark C1 node 14 (SINK) counting at 22.5 (bit cleared in unit+0x88 = entered) */
   uint32_t nf_on = 2u; float sink_v = 22.5f;
   memcpy(c1_nodes_mem[4] + 0x18, &nf_on, 4);
   memcpy(c1_nodes_mem[4] + 0x20, &sink_v, 4);
-  c1_bmp[CUCCO_NODE_SINK >> 5] |= 1u << (CUCCO_NODE_SINK & 31);
+  c1_bmp[CUCCO_NODE_SINK >> 5] &= ~(1u << (CUCCO_NODE_SINK & 31));
 
   /* Wire C2 (jumping, node 77 = 48.0, node 119 = 4.5, LandingWaterCount = 2) */
   p = (uintptr_t)c2_bsa;   memcpy(c2_comps + ACOMP_BSA, &p, 8);
@@ -2936,13 +2972,14 @@ static void test_cucco_drown_fade_respawn_timers(void)
   p = (uintptr_t)c2_hold; memcpy(c2_bsa + BSA_ACTION_HOLDER, &p, 8);
   p = (uintptr_t)c2_ctrl; memcpy(c2_hold + 0x80, &p, 8);
   p = (uintptr_t)c2;      memcpy(c2_ctrl + 0x1F0, &p, 8);
-  p = (uintptr_t)c2_ctrl_bb; memcpy(c2_ctrl + 0x1F8, &p, 8);
   memcpy(c2_ctrl + 0x168, &cnt1, 4); p = (uintptr_t)c1_defs; memcpy(c2_ctrl + 0x170, &p, 8);
   c2_units[0] = (uintptr_t)c2_unit;
   memcpy(c2_ctrl + 0x18, &cnt1, 4); p = (uintptr_t)c2_units; memcpy(c2_ctrl + 0x20, &p, 8);
-  p = (uintptr_t)c1_def; memcpy(c2_unit + 0x10, &p, 8);
+  p = (uintptr_t)c1_def;     memcpy(c2_unit + 0x10, &p, 8);
+  p = (uintptr_t)c2_ctrl_bb; memcpy(c2_unit + 0x20, &p, 8);
   memcpy(c2_unit + 0x60, &n140, 4); p = (uintptr_t)c2_node_ptrs; memcpy(c2_unit + 0x68, &p, 8);
   memcpy(c2_unit + 0x80, &n140, 4); p = (uintptr_t)c2_bmp; memcpy(c2_unit + 0x88, &p, 8);
+  memset(c2_bmp, 0xFF, sizeof(c2_bmp));
   p = (uintptr_t)ctrl_s32_names;  memcpy(c2_ctrl_bb + 0x098, &cnt1, 4); memcpy(c2_ctrl_bb + 0x0A0, &p, 8);
   p = (uintptr_t)c2_lwc;          memcpy(c2_ctrl_bb + 0x0A8, &cnt1, 4); memcpy(c2_ctrl_bb + 0x0B0, &p, 8);
   p = (uintptr_t)ctrl_bool_names; memcpy(c2_ctrl_bb + 0x188, &cnt1, 4); memcpy(c2_ctrl_bb + 0x190, &p, 8);
@@ -2958,8 +2995,8 @@ static void test_cucco_drown_fade_respawn_timers(void)
   float jmp_v = 48.0f, air_v = 4.5f;
   memcpy(c2_nodes_mem[2] + 0x18, &nf_on, 4); memcpy(c2_nodes_mem[2] + 0x20, &jmp_v, 4);
   memcpy(c2_nodes_mem[3] + 0x18, &nf_on, 4); memcpy(c2_nodes_mem[3] + 0x20, &air_v, 4);
-  c2_bmp[CUCCO_NODE_JUMP >> 5] |= 1u << (CUCCO_NODE_JUMP & 31);
-  c2_bmp[CUCCO_NODE_JUMP_AIR >> 5] |= 1u << (CUCCO_NODE_JUMP_AIR & 31);
+  c2_bmp[CUCCO_NODE_JUMP >> 5] &= ~(1u << (CUCCO_NODE_JUMP & 31));
+  c2_bmp[CUCCO_NODE_JUMP_AIR >> 5] &= ~(1u << (CUCCO_NODE_JUMP_AIR & 31));
 
   /* Put both Cuccos in ActorMgr tree */
   p = (uintptr_t)c1; memcpy(ent1 + AENTRY_ACTOR, &p, 8);
@@ -3031,7 +3068,7 @@ static void test_cucco_drown_fade_respawn_timers(void)
   uint32_t zero32 = 0; float one = 1.0f, zero_f = 0.0f;
   memcpy(c1_bsa + BSA_CUR_VERB, &zero32, 4);
   memcpy(c2_bsa + BSA_CUR_VERB, &zero32, 4);
-  memset(c1_bmp, 0, sizeof(c1_bmp)); memset(c2_bmp, 0, sizeof(c2_bmp));
+  memset(c1_bmp, 0xFF, sizeof(c1_bmp)); memset(c2_bmp, 0xFF, sizeof(c2_bmp));
   for (int i = 0; i < 6; i++) {
     memcpy(c1_nodes_mem[i] + 0x18, &zero32, 4); memcpy(c1_nodes_mem[i] + 0x20, &zero_f, 4);
     memcpy(c2_nodes_mem[i] + 0x18, &zero32, 4); memcpy(c2_nodes_mem[i] + 0x20, &zero_f, 4);
@@ -3039,7 +3076,7 @@ static void test_cucco_drown_fade_respawn_timers(void)
   memcpy(c1_model + MODEL_ALPHA, &one, 4);
   memcpy(c1_model + MODEL_FADE_FLAGS, &zero32, 4);
   c1_model[MODEL_FADE_ACTIVE] = 0;
-  c1_vis[VIS_FADE_FLAGS] = 0;
+  c1_vis[VIS_FADE_FLAGS] = 0x04;
   c1_warp[0] = c1_warp[1] = c1_warp[2] = 0.0f;
   c1_lwc[0] = 0; c2_lwc[0] = 0; c1_fw[0] = 0; c2_fw[0] = 0;
   memset(c1 + A_HOME_POS, 0, 12);
@@ -3052,27 +3089,26 @@ static void test_cucco_drown_fade_respawn_timers(void)
       gd_set_bool(F_REQ_RESET_GIMMICK, false);
     /* Simulate Cucco 1 entering InterruptDrown -> IsForceWarp sends it straight to SINK (14) */
     if (*(uint32_t *)(c1_bsa + BSA_CUR_VERB) == ACTION_VERB_DROWN &&
-        !(c1_bmp[CUCCO_NODE_SINK >> 5] & (1u << (CUCCO_NODE_SINK & 31)))) {
-      c1_bmp[CUCCO_NODE_SINK >> 5] |= 1u << (CUCCO_NODE_SINK & 31);
+        (c1_bmp[CUCCO_NODE_SINK >> 5] & (1u << (CUCCO_NODE_SINK & 31)))) {
+      c1_bmp[CUCCO_NODE_SINK >> 5] &= ~(1u << (CUCCO_NODE_SINK & 31));
       memcpy(c1_nodes_mem[4] + 0x18, &nf_on, 4);
     }
     /* Simulate Cucco 2 advancing 35 -> 125 -> 77 + 119 as step_drown_job fast-forwards each counter */
     if (*(uint32_t *)(c2_bsa + BSA_CUR_VERB) == ACTION_VERB_DROWN) {
-      if (!(c2_bmp[CUCCO_NODE_IN_WATER >> 5] & (1u << (CUCCO_NODE_IN_WATER & 31))) &&
-          !(c2_bmp[CUCCO_NODE_LOOK >> 5] & (1u << (CUCCO_NODE_LOOK & 31))) &&
-          !(c2_bmp[CUCCO_NODE_JUMP >> 5] & (1u << (CUCCO_NODE_JUMP & 31)))) {
-        c2_bmp[CUCCO_NODE_IN_WATER >> 5] |= 1u << (CUCCO_NODE_IN_WATER & 31);
-        memcpy(c2_nodes_mem[0] + 0x18, &nf_on, 4);
-      } else if ((c2_bmp[CUCCO_NODE_IN_WATER >> 5] & (1u << (CUCCO_NODE_IN_WATER & 31))) &&
-                 *(float *)(c2_nodes_mem[0] + 0x20) >= 30.0f) {
+      bool on35 = !(c2_bmp[CUCCO_NODE_IN_WATER >> 5] & (1u << (CUCCO_NODE_IN_WATER & 31)));
+      bool on125 = !(c2_bmp[CUCCO_NODE_LOOK >> 5] & (1u << (CUCCO_NODE_LOOK & 31)));
+      bool on77 = !(c2_bmp[CUCCO_NODE_JUMP >> 5] & (1u << (CUCCO_NODE_JUMP & 31)));
+      if (!on35 && !on125 && !on77) {
         c2_bmp[CUCCO_NODE_IN_WATER >> 5] &= ~(1u << (CUCCO_NODE_IN_WATER & 31));
-        c2_bmp[CUCCO_NODE_LOOK >> 5] |= 1u << (CUCCO_NODE_LOOK & 31);
-        memcpy(c2_nodes_mem[1] + 0x18, &nf_on, 4);
-      } else if ((c2_bmp[CUCCO_NODE_LOOK >> 5] & (1u << (CUCCO_NODE_LOOK & 31))) &&
-                 *(float *)(c2_nodes_mem[1] + 0x20) >= 120.0f) {
+        memcpy(c2_nodes_mem[0] + 0x18, &nf_on, 4);
+      } else if (on35 && *(float *)(c2_nodes_mem[0] + 0x20) >= 30.0f) {
+        c2_bmp[CUCCO_NODE_IN_WATER >> 5] |= 1u << (CUCCO_NODE_IN_WATER & 31);
         c2_bmp[CUCCO_NODE_LOOK >> 5] &= ~(1u << (CUCCO_NODE_LOOK & 31));
-        c2_bmp[CUCCO_NODE_JUMP >> 5] |= 1u << (CUCCO_NODE_JUMP & 31);
-        c2_bmp[CUCCO_NODE_JUMP_AIR >> 5] |= 1u << (CUCCO_NODE_JUMP_AIR & 31);
+        memcpy(c2_nodes_mem[1] + 0x18, &nf_on, 4);
+      } else if (on125 && *(float *)(c2_nodes_mem[1] + 0x20) >= 120.0f) {
+        c2_bmp[CUCCO_NODE_LOOK >> 5] |= 1u << (CUCCO_NODE_LOOK & 31);
+        c2_bmp[CUCCO_NODE_JUMP >> 5] &= ~(1u << (CUCCO_NODE_JUMP & 31));
+        c2_bmp[CUCCO_NODE_JUMP_AIR >> 5] &= ~(1u << (CUCCO_NODE_JUMP_AIR & 31));
         memcpy(c2_nodes_mem[2] + 0x18, &nf_on, 4);
         memcpy(c2_nodes_mem[3] + 0x18, &nf_on, 4);
       }
@@ -3088,7 +3124,7 @@ static void test_cucco_drown_fade_respawn_timers(void)
   assert(*(float *)(c1_model + MODEL_ALPHA) == 0.35f);
   assert(fabsf(*(float *)(c1_model + MODEL_FADE_STEP) - (1.0f / 6.0f)) < 1e-5f);
   assert((*(uint32_t *)(c1_model + MODEL_FADE_FLAGS) & 0xC8u) == 0xC8u);
-  assert(c1_model[MODEL_FADE_ACTIVE] == 1 && c1_vis[VIS_FADE_FLAGS] == 0x04);
+  assert(c1_model[MODEL_FADE_ACTIVE] == 1 && c1_vis[VIS_FADE_FLAGS] == 0x14);
 
   /* Verify C2: drown timer fast-forwarded 35 -> 125 -> 77 + 119 + LandingWaterCount */
   assert(c2_lwc[0] == 2);
@@ -3101,6 +3137,346 @@ static void test_cucco_drown_fade_respawn_timers(void)
     free_memfile(&memfiles[i]);
   assert(pool_free_bytes() == MEMFILE_POOL_SIZE - sizeof(pool_hdr_t));
   puts("PASS: Cucco respawn pos (WarpPos/home), respawn timer, fade timer, drown timer + .szm round-trip");
+}
+
+/* --- Test 17: Held drowning Cucco mid-jump (defer drown until after bind + IsSafeLandedFromDrown=1) --- */
+
+static void test_held_drowning_cucco_mid_jump(void)
+{
+  init_env(0x5B8);
+  test_build.version = "1.1.1";
+  test_build.actor_link_set = OFF_ACTOR_LINK_SET;
+  test_build.lifter_force_lift = OFF_LIFTER_FORCE_LIFT;
+  test_build.lifter_drop = OFF_LIFTER_DROP;
+  test_build.player_lift_anim = OFF_PLAYER_LIFT_ANIM;
+  test_build.bsa_set_action_verb = OFF_BSA_SET_VERB;
+  test_build.ai_controller_update = OFF_AI_CTRL_UPDATE;
+  test_build.frame_counter_node_vtable = 0x100u;
+  memfile_fast_reload = true;
+  memfile_actors = true;
+  lifter_force_calls = 0;
+  bsa_verb_calls = 0;
+  ai_ctrl_update_calls = 0;
+  sim_intseq_saw_in_water = 0;
+  sim_intseq_saw_vflag_cleared = 0;
+
+  static _Alignas(8) uint8_t aib_file[0x100], aib_brain[0x100], aib_intseq[0x100];
+  memset(aib_file, 0, sizeof(aib_file));
+  memset(aib_brain, 0, sizeof(aib_brain));
+  memset(aib_intseq, 0, sizeof(aib_intseq));
+  memcpy(aib_file, "AIB ", 4);
+  memcpy(aib_brain, "AIB ", 4);
+  memcpy(aib_intseq, "AIB ", 4);
+  uint32_t pool_off = 0x80u;
+  memcpy(aib_file + 0x24, &pool_off, 4);
+  memcpy(aib_brain + 0x24, &pool_off, 4);
+  memcpy(aib_intseq + 0x24, &pool_off, 4);
+  strcpy((char *)(aib_file + 0x80), "Kokko.action.interruptdrown.module");
+  strcpy((char *)(aib_brain + 0x80), "Kokko.brain.root");
+  strcpy((char *)(aib_intseq + 0x80), "Kokko.interruptseq.root");
+
+  static _Alignas(8) uint8_t amgr[0x80], ent[AENTRY_SIZE], pre[0x100];
+  static _Alignas(8) uint8_t link_act[0x400], link_comps[0x400], link_lifter[0x300], link_bsa[0x200], link_handle_ent[0x60];
+  static _Alignas(8) uint8_t c[0x540], c_comps[0x400], c_bb_c[0x20], c_bb[BB_STRUCT_LEN], c_liftable[0x2A0];
+  static _Alignas(8) uint8_t c_bsa[0x1600], c_slot0[0x90], c_hold[0xA0], c_ctrl[0x220], c_unit_bb[BB_STRUCT_LEN];
+  static _Alignas(8) uint8_t c_brain_entry[0x28], c_brain_ctrl[0x1C0], c_brain_unit[0x20], c_brain_def[0x20];
+  static _Alignas(8) uint8_t c_intseq_entry[0x28], c_intseq_ctrl[0x1C0], c_intseq_unit[0x20], c_intseq_def[0x20];
+  static _Alignas(8) uint8_t c_phys[0x30], c_p20[0x1A0], c_cct[0x20], c_c8[0x48], c_winfo[0x1E0];
+  static uintptr_t c_hold_elems[7], c_brain_unit_ptr[1], c_intseq_unit_ptr[1];
+  static _Alignas(8) uint8_t c_def[0x20], c_unit[0xA0], c_model[0x150], c_vis[0xC0];
+  static _Alignas(8) uint8_t c_nodes_mem[6][0x60];
+  static uintptr_t c_defs[1], c_units[3], c_node_ptrs[140];
+  static uint32_t  c_bmp[5];
+  static const char cname[] = "Animal_Cucco_CatchCucco";
+  static const char s_safe[] = "IsSafeLandedFromDrown", s_lwc[] = "LandingWaterCount", s_fw[] = "IsForceWarp";
+  static uintptr_t safe_names[1] = { (uintptr_t)s_safe };
+  static uintptr_t lwc_names[1] = { (uintptr_t)s_lwc };
+  static uintptr_t fw_names[1] = { (uintptr_t)s_fw };
+  static uint8_t   c_safe[1] = { 0 }; /* False while mid-drown */
+  static int32_t   c_lwc[1] = { 1 };  /* jump 2 of 3 */
+  static uint8_t   c_fw[1] = { 0 };
+
+  memset(amgr, 0, sizeof(amgr)); memset(ent, 0, sizeof(ent)); memset(pre, 0, sizeof(pre));
+  memset(link_act, 0, sizeof(link_act));
+  memset(link_comps, 0, sizeof(link_comps)); memset(link_lifter, 0, sizeof(link_lifter));
+  memset(link_bsa, 0, sizeof(link_bsa)); memset(link_handle_ent, 0, sizeof(link_handle_ent));
+  memset(c, 0, sizeof(c)); memset(c_comps, 0, sizeof(c_comps)); memset(c_bb_c, 0, sizeof(c_bb_c));
+  memset(c_bb, 0, sizeof(c_bb)); memset(c_liftable, 0, sizeof(c_liftable));
+  memset(c_bsa, 0, sizeof(c_bsa)); memset(c_slot0, 0, sizeof(c_slot0)); memset(c_hold, 0, sizeof(c_hold));
+  memset(c_brain_entry, 0, sizeof(c_brain_entry)); memset(c_brain_ctrl, 0, sizeof(c_brain_ctrl));
+  memset(c_brain_def, 0, sizeof(c_brain_def));
+  memset(c_intseq_entry, 0, sizeof(c_intseq_entry)); memset(c_intseq_ctrl, 0, sizeof(c_intseq_ctrl));
+  memset(c_intseq_def, 0, sizeof(c_intseq_def));
+  memset(c_hold_elems, 0, sizeof(c_hold_elems));
+  memset(c_phys, 0, sizeof(c_phys)); memset(c_p20, 0, sizeof(c_p20)); memset(c_cct, 0, sizeof(c_cct));
+  memset(c_c8, 0, sizeof(c_c8)); memset(c_winfo, 0, sizeof(c_winfo));
+  memset(c_ctrl, 0, sizeof(c_ctrl));
+  memset(c_unit_bb, 0, sizeof(c_unit_bb)); memset(c_def, 0, sizeof(c_def)); memset(c_unit, 0, sizeof(c_unit));
+  memset(c_model, 0, sizeof(c_model)); memset(c_vis, 0, sizeof(c_vis));
+  memset(c_nodes_mem, 0, sizeof(c_nodes_mem)); memset(c_node_ptrs, 0, sizeof(c_node_ptrs));
+  memset(c_bmp, 0xFF, sizeof(c_bmp));
+
+  uintptr_t p;
+  uint32_t cnt1 = 1, cnt7 = 7, st4 = 4, n140 = 140, lstate = 3, verb_drown = ACTION_VERB_DROWN, nf_on = 2u, c11a = 0x11Au;
+  uint64_t vt_fc = MAIN(test_build.frame_counter_node_vtable), id = 0xC0CC000000000077ull;
+  float rot_id[9] = { 1,0,0, 0,1,0, 0,0,1 }, one = 1.0f, jmp_v = 42.0f;
+  static const uint16_t idxs[6] = { CUCCO_NODE_IN_WATER, CUCCO_NODE_LOOK, CUCCO_NODE_JUMP,
+                                    CUCCO_NODE_JUMP_AIR, CUCCO_NODE_SINK, CUCCO_NODE_FADE_IN };
+
+  /* Wire Link holding Cucco */
+  p = (uintptr_t)link_lifter; memcpy(link_comps + ACOMP_LIFTER, &p, 8);
+  p = (uintptr_t)link_bsa;    memcpy(link_comps + ACOMP_BSA, &p, 8);
+  p = (uintptr_t)link_comps;  memcpy(link_act + A_COMPONENTS, &p, 8);
+  sim_link_actor = (uintptr_t)link_act;
+  uint32_t gen = 1;
+  p = (uintptr_t)c;           memcpy(link_handle_ent + 0x40, &p, 8);
+  memcpy(link_handle_ent + 0x48, &gen, 4);
+  p = (uintptr_t)link_handle_ent; memcpy(link_lifter + LIFTER_TARGET_LINK + 8, &p, 8);
+  memcpy(link_lifter + LIFTER_TARGET_LINK + 16, &gen, 4);
+  memcpy(link_lifter + LIFTER_STATE, &lstate, 4);
+
+  /* Wire Cucco: visible (vis+0xB0=0x05), mid-jump (node 77 = 42.0, air already finished), IsSafeLandedFromDrown=0 */
+  memcpy(pre + PREACTOR_INSTANCE_ID, &id, 8);
+  p = (uintptr_t)safe_names; memcpy(c_bb + 0x188, &cnt1, 4); memcpy(c_bb + 0x190, &p, 8);
+  p = (uintptr_t)c_safe;     memcpy(c_bb + 0x198, &cnt1, 4); memcpy(c_bb + 0x1A0, &p, 8);
+  p = (uintptr_t)c_bb;       memcpy(c_bb_c + 0x10, &p, 8);
+  p = (uintptr_t)c_bb_c;     memcpy(c_comps + 0x00, &p, 8);
+  p = (uintptr_t)c_vis;      memcpy(c_comps + ACOMP_VIS, &p, 8);
+  p = (uintptr_t)c_phys;     memcpy(c_comps + ACOMP_PHYSICS, &p, 8);
+  p = (uintptr_t)c_bsa;      memcpy(c_comps + ACOMP_BSA, &p, 8);
+  p = (uintptr_t)c_model;    memcpy(c_comps + ACOMP_MODEL, &p, 8);
+  p = (uintptr_t)c_liftable; memcpy(c_comps + ACOMP_LIFTABLE, &p, 8);
+  p = (uintptr_t)c_p20;      memcpy(c_phys + 0x20, &p, 8);
+  p = (uintptr_t)c_cct;      memcpy(c_p20 + 0x10, &p, 8);
+  p = (uintptr_t)c_c8;       memcpy(c_cct + 0x08, &p, 8);
+  p = (uintptr_t)c_winfo;    memcpy(c_c8 + 0x38, &p, 8);
+  p = (uintptr_t)cname;      memcpy(c + A_NAME, &p, 8);
+  memcpy(c + A_STATE, &st4, 4);
+  p = (uintptr_t)c_comps;    memcpy(c + A_COMPONENTS, &p, 8);
+  p = (uintptr_t)pre;        memcpy(c + A_PREACTOR, &p, 8);
+  memcpy(c + A_ROT, rot_id, 36);
+  memcpy(c_model + MODEL_ALPHA, &one, 4);
+  c_vis[VIS_FADE_FLAGS] = 0x05;
+
+  p = (uintptr_t)aib_file;   memcpy(c_def + 0x10, &p, 8);
+  c_defs[0] = (uintptr_t)c_def;
+  memcpy(c_bsa + BSA_CUR_VERB, &verb_drown, 4);
+  p = (uintptr_t)c_hold;     memcpy(c_bsa + BSA_ACTION_HOLDER, &p, 8);
+  p = (uintptr_t)c_slot0;    memcpy(c_bsa + BSA_ACTION_SLOTS, &p, 8);
+  memcpy(c_slot0 + 0x28, &c11a, 4);
+  memcpy(c_slot0 + 0x4C, &verb_drown, 4);
+  memcpy(c_hold + 0x00, &cnt7, 4);
+  p = (uintptr_t)c_hold_elems; memcpy(c_hold + 0x08, &p, 8);
+  /* elems[5] = Brain (decoy), elems[6] = InterruptSeq (matched via [[wrapper+0x20]]->+0x10->+0x10) */
+  p = (uintptr_t)aib_brain;  memcpy(c_brain_def + 0x10, &p, 8);
+  p = (uintptr_t)c_brain_def; memcpy(c_brain_unit + 0x10, &p, 8);
+  c_brain_unit_ptr[0] = (uintptr_t)c_brain_unit;
+  p = (uintptr_t)c_brain_unit_ptr; memcpy(c_brain_ctrl + 0x20, &p, 8);
+  p = (uintptr_t)c_brain_ctrl; memcpy(c_brain_entry + 0x18, &p, 8);
+  c_hold_elems[5] = (uintptr_t)c_brain_entry;
+  p = (uintptr_t)aib_intseq; memcpy(c_intseq_def + 0x10, &p, 8);
+  p = (uintptr_t)c_intseq_def; memcpy(c_intseq_unit + 0x10, &p, 8);
+  c_intseq_unit_ptr[0] = (uintptr_t)c_intseq_unit;
+  p = (uintptr_t)c_intseq_unit_ptr; memcpy(c_intseq_ctrl + 0x20, &p, 8);
+  p = (uintptr_t)c_intseq_ctrl; memcpy(c_intseq_entry + 0x18, &p, 8);
+  c_hold_elems[6] = (uintptr_t)c_intseq_entry;
+  p = (uintptr_t)c_ctrl;     memcpy(c_hold + 0x80, &p, 8);
+  sim_intseq_bsa = (uintptr_t)c_bsa;
+  sim_intseq_winfo = (uintptr_t)c_winfo;
+  p = (uintptr_t)c;          memcpy(c_ctrl + 0x1F0, &p, 8);
+  memcpy(c_ctrl + 0x168, &cnt1, 4); p = (uintptr_t)c_defs; memcpy(c_ctrl + 0x170, &p, 8);
+  c_units[0] = (uintptr_t)c_unit;
+  memcpy(c_ctrl + 0x18, &cnt1, 4); p = (uintptr_t)c_units; memcpy(c_ctrl + 0x20, &p, 8);
+  p = (uintptr_t)c_def;      memcpy(c_unit + 0x10, &p, 8);
+  p = (uintptr_t)c_unit_bb;  memcpy(c_unit + 0x20, &p, 8);
+  memcpy(c_unit + 0x60, &n140, 4); p = (uintptr_t)c_node_ptrs; memcpy(c_unit + 0x68, &p, 8);
+  memcpy(c_unit + 0x80, &n140, 4); p = (uintptr_t)c_bmp;       memcpy(c_unit + 0x88, &p, 8);
+  p = (uintptr_t)lwc_names;  memcpy(c_unit_bb + 0x098, &cnt1, 4); memcpy(c_unit_bb + 0x0A0, &p, 8);
+  p = (uintptr_t)c_lwc;      memcpy(c_unit_bb + 0x0A8, &cnt1, 4); memcpy(c_unit_bb + 0x0B0, &p, 8);
+  p = (uintptr_t)fw_names;   memcpy(c_unit_bb + 0x188, &cnt1, 4); memcpy(c_unit_bb + 0x190, &p, 8);
+  p = (uintptr_t)c_fw;       memcpy(c_unit_bb + 0x198, &cnt1, 4); memcpy(c_unit_bb + 0x1A0, &p, 8);
+  for (int i = 0; i < 6; i++) {
+    uint8_t *nd = c_nodes_mem[i];
+    memcpy(nd, &vt_fc, 8);
+    p = (uintptr_t)c_unit; memcpy(nd + 8, &p, 8);
+    memcpy(nd + 0x1C, &idxs[i], 2);
+    nd[0x58] = 0;
+    c_node_ptrs[idxs[i]] = (uintptr_t)nd;
+  }
+  memcpy(c_nodes_mem[2] + 0x18, &nf_on, 4);
+  memcpy(c_nodes_mem[2] + 0x20, &jmp_v, 4);
+  c_bmp[CUCCO_NODE_JUMP >> 5] &= ~(1u << (CUCCO_NODE_JUMP & 31));
+
+  p = (uintptr_t)c; memcpy(ent + AENTRY_ACTOR, &p, 8);
+  p = (uintptr_t)(ent + AENTRY_NODE); memcpy(amgr + AMGR_TREE_ROOT, &p, 8);
+  static uintptr_t amgr_slot3;
+  amgr_slot3 = (uintptr_t)amgr;
+  test_build.actor_mgr_ptr = (uint32_t)((uintptr_t)&amgr_slot3 - z64hd_main);
+
+  add_region(aib_file, sizeof(aib_file), SYS_PERM_R);
+  add_region(aib_brain, sizeof(aib_brain), SYS_PERM_R);
+  add_region(aib_intseq, sizeof(aib_intseq), SYS_PERM_R);
+  add_region(c_brain_entry, sizeof(c_brain_entry), SYS_PERM_R);
+  add_region(c_brain_ctrl, sizeof(c_brain_ctrl), SYS_PERM_R | SYS_PERM_W);
+  add_region(c_brain_unit, sizeof(c_brain_unit), SYS_PERM_R);
+  add_region(c_brain_unit_ptr, sizeof(c_brain_unit_ptr), SYS_PERM_R);
+  add_region(c_brain_def, sizeof(c_brain_def), SYS_PERM_R);
+  add_region(c_intseq_unit, sizeof(c_intseq_unit), SYS_PERM_R);
+  add_region(c_intseq_unit_ptr, sizeof(c_intseq_unit_ptr), SYS_PERM_R);
+  add_region(c_intseq_def, sizeof(c_intseq_def), SYS_PERM_R);
+  add_region(amgr, sizeof(amgr), SYS_PERM_R | SYS_PERM_W);
+  add_region(&amgr_slot3, sizeof(amgr_slot3), SYS_PERM_R | SYS_PERM_W);
+  add_region(ent, sizeof(ent), SYS_PERM_R | SYS_PERM_W);
+  add_region(pre, sizeof(pre), SYS_PERM_R | SYS_PERM_W);
+  add_region(link_act, sizeof(link_act), SYS_PERM_R | SYS_PERM_W);
+  add_region(link_comps, sizeof(link_comps), SYS_PERM_R | SYS_PERM_W);
+  add_region(link_lifter, sizeof(link_lifter), SYS_PERM_R | SYS_PERM_W);
+  add_region(link_bsa, sizeof(link_bsa), SYS_PERM_R | SYS_PERM_W);
+  add_region(link_handle_ent, sizeof(link_handle_ent), SYS_PERM_R | SYS_PERM_W);
+  add_region(c, sizeof(c), SYS_PERM_R | SYS_PERM_W);
+  add_region(c_comps, sizeof(c_comps), SYS_PERM_R | SYS_PERM_W);
+  add_region(c_bb_c, sizeof(c_bb_c), SYS_PERM_R | SYS_PERM_W);
+  add_region(c_bb, sizeof(c_bb), SYS_PERM_R | SYS_PERM_W);
+  add_region(c_liftable, sizeof(c_liftable), SYS_PERM_R | SYS_PERM_W);
+  add_region(c_bsa, sizeof(c_bsa), SYS_PERM_R | SYS_PERM_W);
+  add_region(c_slot0, sizeof(c_slot0), SYS_PERM_R | SYS_PERM_W);
+  add_region(c_hold, sizeof(c_hold), SYS_PERM_R | SYS_PERM_W);
+  add_region(c_hold_elems, sizeof(c_hold_elems), SYS_PERM_R);
+  add_region(c_intseq_entry, sizeof(c_intseq_entry), SYS_PERM_R);
+  add_region(c_intseq_ctrl, sizeof(c_intseq_ctrl), SYS_PERM_R | SYS_PERM_W);
+  add_region(c_phys, sizeof(c_phys), SYS_PERM_R);
+  add_region(c_p20, sizeof(c_p20), SYS_PERM_R);
+  add_region(c_cct, sizeof(c_cct), SYS_PERM_R);
+  add_region(c_c8, sizeof(c_c8), SYS_PERM_R);
+  add_region(c_winfo, sizeof(c_winfo), SYS_PERM_R | SYS_PERM_W);
+  add_region(c_ctrl, sizeof(c_ctrl), SYS_PERM_R | SYS_PERM_W);
+  add_region(c_unit_bb, sizeof(c_unit_bb), SYS_PERM_R | SYS_PERM_W);
+  add_region(c_def, sizeof(c_def), SYS_PERM_R);
+  add_region(c_defs, sizeof(c_defs), SYS_PERM_R);
+  add_region(c_units, sizeof(c_units), SYS_PERM_R);
+  add_region(c_unit, sizeof(c_unit), SYS_PERM_R | SYS_PERM_W);
+  add_region(c_node_ptrs, sizeof(c_node_ptrs), SYS_PERM_R | SYS_PERM_W);
+  add_region(c_bmp, sizeof(c_bmp), SYS_PERM_R | SYS_PERM_W);
+  add_region(c_nodes_mem, sizeof(c_nodes_mem), SYS_PERM_R | SYS_PERM_W);
+  add_region(c_model, sizeof(c_model), SYS_PERM_R | SYS_PERM_W);
+  add_region(c_vis, sizeof(c_vis), SYS_PERM_R | SYS_PERM_W);
+  add_region(cname, sizeof(cname) + 16, SYS_PERM_R);
+  add_region(s_safe, sizeof(s_safe), SYS_PERM_R);
+  add_region(s_lwc, sizeof(s_lwc), SYS_PERM_R);
+  add_region(s_fw, sizeof(s_fw), SYS_PERM_R);
+  add_region(safe_names, sizeof(safe_names), SYS_PERM_R);
+  add_region(lwc_names, sizeof(lwc_names), SYS_PERM_R);
+  add_region(fw_names, sizeof(fw_names), SYS_PERM_R);
+  add_region(c_safe, sizeof(c_safe), SYS_PERM_R | SYS_PERM_W);
+  add_region(c_lwc, sizeof(c_lwc), SYS_PERM_R | SYS_PERM_W);
+  add_region(c_fw, sizeof(c_fw), SYS_PERM_R | SYS_PERM_W);
+
+  assert(memfile_save(0));
+  complete_mock_save(GD_SAVE_MAGIC, 256, "held_drown");
+  memfile_frame();
+  assert(phase == L_IDLE && memfiles[0].held.valid && (memfiles[0].held.flags & HELD_F_CUCCO));
+  assert(memfiles[0].held.cucco.active_node == CUCCO_NODE_JUMP);
+  assert(memfiles[0].held.cucco.landing_water_count == 1);
+  assert(!(memfiles[0].held.cucco.flags & CUCCO_F_FADE)); /* vis+0xB0=0x05 must not trigger false fade */
+
+  /* Reset to fresh unheld non-drowning state in state=6 (LOD/not yet appeared) before reload */
+  uint32_t zero32 = 0, st6 = 6, verb_wait = 0x28u;
+  float zero_f = 0.0f;
+  uint16_t orig_1d0 = 0x0040u;
+  memcpy(link_lifter + LIFTER_STATE, &zero32, 4);
+  memcpy(c_bsa + BSA_CUR_VERB, &verb_wait, 4);
+  memcpy(c_slot0 + 0x4C, &verb_wait, 4);
+  c_slot0[BSA_SLOT_FLAGS] = 0x02u; /* bit 1 set: must be cleared before InterruptSeq update */
+  c_bsa[0x4B0u + (size_t)verb_wait * 16u + 9u] = 0x0Au; /* bit 3 set: must be temporarily cleared & restored */
+  memcpy(c_winfo + 0x1D0, &orig_1d0, 2);
+  c_winfo[0x190] = 0x04u;
+  memcpy(c_winfo + 0x120, &zero_f, 4);
+  memcpy(c + A_STATE, &st6, 4);
+  memset(c_bmp, 0xFF, sizeof(c_bmp));
+  for (int i = 0; i < 6; i++) {
+    memcpy(c_nodes_mem[i] + 0x18, &zero32, 4);
+    memcpy(c_nodes_mem[i] + 0x20, &zero_f, 4);
+  }
+  c_safe[0] = 1; c_lwc[0] = 0; c_fw[0] = 0;
+  sim_spawn_calls = 0;
+  bool drown_entered = false, saw_bind = false;
+  int state6_wait = 0;
+
+  assert(memfile_load(0));
+  complete_mock_load(true);
+  /* Simulate staying paused in menu for > RESET_TIMEOUT frames during L_FAST_WAIT_RESET: must not time out */
+  for (int i = 0; i < 20 && phase != L_FAST_WAIT_RESET; i++)
+    memfile_frame();
+  assert(phase == L_FAST_WAIT_RESET);
+  sim_paused = true;
+  for (int i = 0; i < RESET_TIMEOUT + 20; i++)
+    memfile_frame();
+  assert(phase == L_FAST_WAIT_RESET);
+  sim_paused = false;
+  gd_set_bool(F_REQ_RESET_GIMMICK, false);
+
+  for (int i = 0; i < 60; i++) {
+    /* Simulate engine early-frame copy of slot0->verb to bsa+0x54 */
+    uint32_t sv = 0;
+    memcpy(&sv, c_slot0 + 0x4C, 4);
+    memcpy(c_bsa + BSA_CUR_VERB, &sv, 4);
+    memfile_frame();
+    /* Keep Cucco in state=6 for 10 frames during L_HELD (> old HELD_FIND_FRAMES=6) before waking to state=4 */
+    if (phase == L_HELD && *(uint32_t *)(c + A_STATE) == 6u && ++state6_wait >= 10)
+      memcpy(c + A_STATE, &st4, 4);
+    /* During L_ACTORS (before bind), drown must NOT be requested yet for the held Cucco */
+    if (!lifter_force_calls)
+      assert(*(uint32_t *)(c_bsa + BSA_CUR_VERB) != ACTION_VERB_DROWN);
+    if (lifter_force_calls && !saw_bind)
+      saw_bind = true;
+    /* Simulate Kokko.action.interruptdrown.module Enter (node 122: IsForceWarp = !IsSafeLandedFromDrown) */
+    if (*(uint32_t *)(c_slot0 + 0x4C) == ACTION_VERB_DROWN && !drown_entered) {
+      assert(ai_ctrl_update_calls == 1 && last_ai_ctrl_target == (uintptr_t)c_intseq_ctrl);
+      assert(sim_intseq_saw_in_water && sim_intseq_saw_vflag_cleared);
+      /* WaterContactInfo and verb flags must already be restored immediately after InterruptSeq update */
+      uint16_t cur_1d0 = 0;
+      float cur_depth = -1.0f;
+      memcpy(&cur_1d0, c_winfo + 0x1D0, 2);
+      memcpy(&cur_depth, c_winfo + 0x120, 4);
+      assert(cur_1d0 == orig_1d0 && c_winfo[0x190] == 0x04u && cur_depth == 0.0f);
+      assert(c_bsa[0x4B0u + (size_t)verb_wait * 16u + 9u] == 0x0Au);
+      drown_entered = true;
+      c_fw[0] = c_safe[0] ? 0 : 1;
+      c_safe[0] = 0;
+      assert(c_fw[0] == 0); /* must NOT trigger IsForceWarp -> instant FadeOut! */
+      c_bmp[CUCCO_NODE_IN_WATER >> 5] &= ~(1u << (CUCCO_NODE_IN_WATER & 31));
+      memcpy(c_nodes_mem[0] + 0x18, &nf_on, 4);
+    } else if (drown_entered) {
+      bool on35 = !(c_bmp[CUCCO_NODE_IN_WATER >> 5] & (1u << (CUCCO_NODE_IN_WATER & 31)));
+      bool on125 = !(c_bmp[CUCCO_NODE_LOOK >> 5] & (1u << (CUCCO_NODE_LOOK & 31)));
+      if (on35 && *(float *)(c_nodes_mem[0] + 0x20) >= 30.0f) {
+        c_bmp[CUCCO_NODE_IN_WATER >> 5] |= 1u << (CUCCO_NODE_IN_WATER & 31);
+        c_bmp[CUCCO_NODE_LOOK >> 5] &= ~(1u << (CUCCO_NODE_LOOK & 31));
+        memcpy(c_nodes_mem[1] + 0x18, &nf_on, 4);
+      } else if (on125 && *(float *)(c_nodes_mem[1] + 0x20) >= 120.0f) {
+        c_bmp[CUCCO_NODE_LOOK >> 5] |= 1u << (CUCCO_NODE_LOOK & 31);
+        c_bmp[CUCCO_NODE_JUMP >> 5] &= ~(1u << (CUCCO_NODE_JUMP & 31));
+        c_bmp[CUCCO_NODE_JUMP_AIR >> 5] &= ~(1u << (CUCCO_NODE_JUMP_AIR & 31));
+        memcpy(c_nodes_mem[2] + 0x18, &nf_on, 4);
+        memcpy(c_nodes_mem[3] + 0x18, &nf_on, 4);
+      }
+    }
+  }
+  assert(phase == L_IDLE && saw_bind && drown_entered);
+  assert(sim_spawn_calls == 0 && last_lift_target == (uintptr_t)c); /* never clone an existing state=6 Banc actor */
+  assert(*(uint32_t *)(c_bsa + BSA_CUR_VERB) == ACTION_VERB_DROWN);
+  assert(c_lwc[0] == 1);
+  assert(*(float *)(c_nodes_mem[2] + 0x20) == 42.0f);
+  assert(*(float *)(c_nodes_mem[3] + 0x20) == 10.0f); /* air counter fast-forwarded since counter_val >= 10 */
+  sim_intseq_bsa = 0;
+  sim_intseq_winfo = 0;
+
+  sd_clear();
+  clear_post_load_jobs();
+  for (int i = 0; i < MEMFILE_SLOTS; i++)
+    free_memfile(&memfiles[i]);
+  assert(pool_free_bytes() == MEMFILE_POOL_SIZE - sizeof(pool_hdr_t));
+  puts("PASS: held drowning Cucco mid-jump (InterruptSeq trigger + IsSafeLandedFromDrown=1 + LWC)");
 }
 
 int main(void)
@@ -3121,5 +3497,6 @@ int main(void)
   test_bss_pool_and_error_reporting();
   test_held_actor_and_cucco_state();
   test_cucco_drown_fade_respawn_timers();
+  test_held_drowning_cucco_mid_jump();
   return 0;
 }

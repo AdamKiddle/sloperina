@@ -272,13 +272,15 @@ struct z64hd_build {
    * item wheel ShortCut_00 takes the stick only at 2) */
   uint32_t ui_screen_phase;
   /* Held-actor & BSA action restore (memfile.c): ActorLink::set(link, actor, flags), LifterComponent::drop(lifter,
-   * reason, s0, s1), LifterComponent::forceLift(lifter, link, &key, flag), player_lift_anim(link_actor, link), and
-   * BSAComponent::setActionVerb(bsa, req_0x60, flag) (FINDINGS 9.22). 0: not known for this build */
+   * reason, s0, s1), LifterComponent::forceLift(lifter, link, &key, flag), player_lift_anim(link_actor, link),
+   * BSAComponent::setActionVerb(bsa, req_0x60, flag), and AIController::update(ctrl, dt0, dt1) (FINDINGS 9.22, 9.48).
+   * 0: not known for this build */
   uint32_t actor_link_set;
   uint32_t lifter_drop;
   uint32_t lifter_force_lift;
   uint32_t player_lift_anim;
   uint32_t bsa_set_action_verb;
+  uint32_t ai_controller_update;
   struct z64hd_link_path link_paths[5];
 };
 

@@ -2813,18 +2813,57 @@ Player packs) runs `ExecutePlayerReactionPreAbyss` and the event `DmF_SY_FallDow
     Actor Blackboard `WarpPos`, `LandingPos`, and `IsSafeLandedFromDrown` from `QueryLiftableGetLifterLandingInfo`
     whenever Link is on safe ground.
 - **Cucco `InterruptDrown` unit internals & `ModelComponent` alpha fade:**
-  - `AIControllerUnit`: `unit+0x60` (`u32`) node count, `unit+0x68` (`Node**`) array indexed by node index; `unit+0x80`
-    (`u32`) bit count, `unit+0x88` (`u32*`) active-node bitmap (cleared by node leave `main+0x37ABB30`).
-  - `SelectorGenericFrameCounter::calc_` (`main+0x9A76D0`): active while `(node+0x18 & 2)` and `*(u8*)(node+0x1E) ==
-    *(u8*)(node+0x58)`, adding frame step to `*(float*)(node+0x20)`.
-  - `Kokko.action.interruptdrown.module` keeps `LandingWaterCount` (S32, jump count `0..3`) and `IsForceWarp` (Bool;
-    checked at node `123` to jump straight to fade-out + `CUCCO_SINK` node `14`) in the BSA action controller's own
-    blackboard `[ctrl+0x1F8]` (`BlackboardType = 0`).
+  - `AIControllerUnit`: `unit+0x20` (`Blackboard*`) module-local blackboard (`BlackboardType = 0`, verified in
+    `ExecuteBlackboardSetS32::calc_` `main+0x2642e94`); `unit+0x60` (`u32`) node count, `unit+0x68` (`Node**`) array
+    indexed by node index; `unit+0x80` (`u32`) bit count, `unit+0x88` (`u32*`) **left-node** bitmap (inverted: slot 7
+    enter `main+0x37ABB30` [`0x3749DB0`] clears bit `idx`; slot 9 leave `main+0x37ABB80` [`0x3749E90`] sets bit `idx`).
+  - `SelectorGenericFrameCounter::calc_` (`main+0x9A76D0`): active while `(unit+0x88 bit idx == 0)`, `(node+0x18 & 2)`,
+    and `*(u8*)(node+0x1E) == *(u8*)(node+0x58)`, adding frame step to `*(float*)(node+0x20)`.
+  - `Kokko.action.interruptdrown.module` keeps `LandingWaterCount` (S32, jump count `0..3`) and `IsForceWarp` (Bool) in
+    the unit's local blackboard `[unit+0x20]`. On `Enter` (node `7`), node `122` sets `IsForceWarp = !IsSafeLandedFromDrown`
+    and node `124` clears `IsSafeLandedFromDrown` (Actor Blackboard); node `123` jumps straight to fade-out (`11`) +
+    `CUCCO_SINK` (`14`) when `IsForceWarp` is true. Restoring an early drown stage (`35`/`125`/`77`) therefore requires
+    setting `IsSafeLandedFromDrown = 1` before requesting `InterruptDrown`.
+  - **Cucco `InterruptSeq` (`Kokko.interruptseq.root`) and why `InterruptDrown` locks out `InterruptStruggle`:**
+    - `BSAComponent::update` (`main+0xC1D20`, `0xC1D58` / `0xC1E6C` [`0x957EC`]) ticks the BSA controller array
+      `[bsa+0x1B0]` (`count` at `+0x00`, `elems` at `+0x08`, `wrapper` at `[elems[i]+0x18]`): `elems[5]` (`+0x28`) is
+      `Brain` (runs when `[bsa+0x44] == 0`), while `elems[6]` (`+0x30`) is `InterruptSeq` (`Kokko.interruptseq.root`,
+      runs every frame even during pause/reset via `AIController::update(wrapper, dt0, dt1)` `main+0xC2090` [`0x94130`]
+      with `dt0/dt1` from `bsa+0x38/+0x3C`). Each `wrapper` holds a pointer to its root unit at `[wrapper+0x20]`
+      (`[[wrapper+0x20]] -> +0x10 def -> +0x10 AIB file`, verified in `0xD3E28`), so scanning `elems[0..count-1]` for
+      `"interruptseq"` finds `InterruptSeq` without hardcoding the slot index.
+    - Inside `Kokko.interruptseq.root`, node `7` (`SelectorBSAKokkoInterruptAction`, vtable `main+0x4AFA800`, update
+      `0x747460`) calls `checkInterruptAction` (`0x748460`) -> `selectInterruptVerb` (`0x3F5360`).
+    - `selectInterruptVerb` checks `bsa+0x4B0 + cur_verb*16 + 9` bit 3 (forbid interrupt), then calls
+      `checkDrownInterrupt` (`main+0xAD9C34` [`0xAFE420`]) which tests water contact via
+      `[[[[[actor+0x270]+0x50]+0x20]+0x10]+0x08]+0x38` (`+0x1D0` u16 bit 0, `+0x190` u8 bit 0, `+0x120` float depth;
+      or non-CCT fallback `[[[p20+0x190]+0x210]]` `+0x78 > 0` and `+0x38 - [body+0x9C] > threshold`). When true, it
+      returns verb `0x9D` (157) with `*outRestart = 1`, forcing `SelectorBSAKokkoInterruptAction` into `YesInterrupt`
+      (node `9` -> `11` -> `ExecuteBSASetInterruptActionVerb`), which calls `BSAComponent::setActionVerb` (`flags = 0x101`)
+      on enter and refreshes `slot0` (`flags = 0`) every frame while `InterruptDrown` is busy.
+    - When `cur_verb == 0x9D` (`0x3F5418: cmp w28, #157; b.eq return 0`), `selectInterruptVerb` returns `0`, so
+      `SelectorBSAKokkoInterruptAction` keeps its active `YesInterrupt(0x9D)` child running and **never switches to
+      `InterruptStruggle` (`0x9E`)** even while Link holds the Cucco — this is why picking up a Cucco on its first
+      drowning frame freezes `WarpPos` until drowning completes.
+    - Conversely, calling `BSAComponent::setActionVerb(bsa, 0x9D, ...)` directly without putting `InterruptSeq` into
+      `YesInterrupt(0x9D)` leaves `InterruptSeq` in `NoInterrupt` while `[bsa+0x3CE8] == 1` skips `ActionSeq`; on the
+      next frame nobody refreshes `slot0`, so `BSAComponent` falls back to `Wait` (`0x28`) and then re-enters
+      `InterruptStruggle` (`0x9E`). Temporarily arming `WaterContactInfo` (and clearing `vflag` bit 3 if set), ticking
+      `AIController::update(intseq_ctrl, dt0, dt1)` once, and immediately restoring `WaterContactInfo` is the intended
+      entry path.
+    - **Open investigation (1.1.1 live test on `c2.szm`):** `bsa_interruptseq_ctrl` missed the `"interruptseq"` name
+      scan on `elems[0..count-1]` and fell back to `elems[6]` (`cidx=106`, where `[[elems[6]+0x18]+0x1F0] == actor`
+      passed), armed `WaterContactInfo`, and called `AIController::update` cleanly, yet `slot0` still did not become
+      `0x9D` (`diag=116`, falling back to `via=2`). Next things to inspect when resuming: dump the actual AINB names
+      across `elems[0..count-1]` and `holder+0x10/+0x18` on `Animal_Cucco_CatchCucco` (note its pack uses
+      `Animal_Cucco_FallLiftedCuccoWhenInArea.interruptseq.root.ainb`), check `AIController::update` early-out fields
+      (`+0x28`, `+0x38`, `+0x140`, `+0x19C` bit 31), and verify where `checkInterruptAction` (`0x748460`) populates the
+      `cct`/`winfo` fields (`[ctx+0x40]`/`[ctx+0x58]`) passed to `checkDrownInterrupt` (`0xAD9C34`).
   - `ModelComponent` (`[comps+0x260]`) alpha fade update (`main+0x2E1EB10` [`0x2DCA4xx`]; identical offsets in 1.0.0):
     `+0x80` current alpha (`0..1`), `+0x84` previous alpha, `+0x11C` step (`1/FadeFrame`, default `1/6`), `+0x120`
     dirty flags (`0x2500` refreshes renderer), `+0x128` fade flags (bit 2 fade-in, bit 3 fade-out, bits 6–7 sync `+0x84`,
-    bit 14 hide at 0), `+0x134` (`u8`) fade-out active, `[[comps+0x10]+0xB0]` (`u8`: bit 2 fading, bit 4 hidden, bit 5
-    done).
+    bit 14 hide at 0), `+0x134` (`u8`) fade-out active, `[[comps+0x10]+0xB0]` (`u8`: bit 2 normal visible, bit 4 hidden,
+    bit 5 fade done).
 - **Teleporting distant / LOD-paused actors (`PhysicsComponent::forceSetPosAndRot` `main+0x4C6630` [`0x665790`]):**
   - `forceSetPosAndRot` writes the new 3×4 matrix into `[phys+0x20]+0x1D0` (setting dirty bits `[phys+0x20]+0x228 |= 3`)
     and calls CCT `setPos`, but **does not write `actor+0x31C` (`A_POS`) or `actor+0x328` (`A_ROT`) directly**.

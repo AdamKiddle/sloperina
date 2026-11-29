@@ -168,14 +168,15 @@ typedef struct {
 #define MEMFILE_BB_POOL_MAX  (128u << 10) /* 128 KiB cap for per-actor Blackboard primitive pool per slot */
 #define HELD_NAME_LEN        64u
 #define HELD_BB_MAX          4096u
-#define HELD_FIND_FRAMES     6
+#define HELD_FIND_FRAMES     45
 #define HELD_SETTLE_FRAMES   2
 #define HELD_SPAWN_TIMEOUT   120
 #define HELD_REAPPLY_BB      4
 #define HELD_WATCH_FRAMES    120
+#define HELD_SPAWNED_MAX     8
 #define CUCCO_WATCH_MAX      4
 #define CUCCO_WATCH_FRAMES   240
-#define DROWN_RESTORE_TIMEOUT 40
+#define DROWN_RESTORE_TIMEOUT 60
 #define ACTOR_RESTORE_FRAMES 4
 #define ACTOR_DEAD_RADIUS    30.0f
 #define SAVEPOS_SLOT_BYTES   0x14u /* AutoSaveMgr slot A (+0x198) and slot B (+0x178) */
@@ -308,7 +309,7 @@ static int       active_slot;
 static uintptr_t old_actor;
 static bool      saw_unload, overrides_armed, saw_reset_req;
 static bool      fast_load; /* the in-place reload: no arrival camera to wait for */
-static int       phase_frames, quiet_frames, camera_frames;
+static int       phase_frames, quiet_frames, camera_frames, reset_unpaused_frames;
 static float     camera_last_at[3]; /* the drawn look-at last frame, to see it settle */
 static int       camera_guard;      /* frames watched since the writes ended (full reload); 0: not watching */
 static int       camera_reapplies;  /* times the angle was put back again while watching */
@@ -2107,6 +2108,7 @@ typedef bool (*lifter_drop_t)(uintptr_t lifter, int reason, float s0, float s1);
 typedef bool (*lifter_force_lift_t)(uintptr_t lifter, void *link, const char *const *key, bool flag);
 typedef void (*player_lift_anim_t)(uintptr_t link_actor, void *link);
 typedef int  (*bsa_set_verb_t)(uintptr_t bsa, const void *req, bool flag);
+typedef void (*ai_ctrl_update_t)(uintptr_t ctrl, float dt0, float dt1);
 
 /* Call SeqExecuteUpdatePreActorFlag's update with all five inputs true: resyncs GameData-backed dead flags from
  * the restored GameData, clears in-memory PreActor dead flags (so defeated enemies like Beamos respawn on fast
@@ -2387,13 +2389,14 @@ static bool unit_node_counting(uintptr_t unit, uintptr_t node, uint16_t idx)
 {
   if (!unit || !node || !sys_mapped(node, 0x60, SYS_PERM_R))
     return false;
+  /* AIControllerUnit+0x88 bitmap: slot 7 (enter) clears bit idx, slot 9 (leave) sets bit idx. */
   uint32_t bits = 0;
   if (sys_read32(unit + 0x80, &bits) && idx < bits && bits <= 512u) {
     uintptr_t bmp = sys_ptr(unit + 0x88);
     if (bmp && !(bmp & 3u) && sys_mapped(bmp + ((size_t)(idx >> 5) * 4u), 4, SYS_PERM_R)) {
       uint32_t word = 0;
       memcpy(&word, (const void *)(bmp + ((size_t)(idx >> 5) * 4u)), 4);
-      if (!(word & (1u << (idx & 31u))))
+      if (word & (1u << (idx & 31u)))
         return false;
     }
   }
@@ -2401,6 +2404,18 @@ static bool unit_node_counting(uintptr_t unit, uintptr_t node, uint16_t idx)
   if (!(nflags & 2u))
     return false;
   return *(const uint8_t *)(node + 0x1E) == *(const uint8_t *)(node + 0x58);
+}
+
+/* Module-local blackboard (BlackboardType=0, e.g. LandingWaterCount / IsForceWarp): [unit + 0x20],
+ * falling back to [ctrl + 0x1F8] when a unit doesn't allocate its own. */
+static uintptr_t unit_local_blackboard(uintptr_t unit, uintptr_t ctrl, bool write)
+{
+  uint32_t perm = write ? (SYS_PERM_R | SYS_PERM_W) : SYS_PERM_R;
+  uintptr_t ubb = unit && sys_mapped(unit + 0x20, 8, SYS_PERM_R) ? sys_ptr(unit + 0x20) : 0;
+  if (ubb && !(ubb & 7u) && sys_mapped(ubb, BB_STRUCT_LEN, perm))
+    return ubb;
+  uintptr_t cbb = ctrl && sys_mapped(ctrl + 0x1F8, 8, SYS_PERM_R) ? sys_ptr(ctrl + 0x1F8) : 0;
+  return cbb && !(cbb & 7u) && sys_mapped(cbb, BB_STRUCT_LEN, perm) ? cbb : 0;
 }
 
 static uintptr_t actor_model_comp(uintptr_t actor, bool write)
@@ -2427,7 +2442,7 @@ static uintptr_t actor_vis_flags_addr(uintptr_t actor, bool write)
   return vis && !(vis & 7u) && sys_mapped(vis + VIS_FADE_FLAGS, 1, perm) ? vis + VIS_FADE_FLAGS : 0;
 }
 
-static void capture_model_fade(uintptr_t actor, memfile_cucco_t *c)
+static void capture_model_fade(uintptr_t actor, memfile_cucco_t *c, bool in_drown)
 {
   uintptr_t model = actor_model_comp(actor, false);
   if (!model)
@@ -2442,7 +2457,10 @@ static void capture_model_fade(uintptr_t actor, memfile_cucco_t *c)
   uint8_t vflags = vis_p ? *(const uint8_t *)vis_p : 0;
   if (!(alpha >= 0.0f && alpha <= 1.0f))
     return;
-  if (alpha < 0.999f || (fflags & 0x0Cu) || active || (vflags & 0x34u)) {
+  /* Ignore normal LOD spawn fade-in (bit 2 = 0x04, active = 0) on non-drowning Cuccos. */
+  bool fading_out_or_hidden = (fflags & 0x08u) || active || (vflags & 0x30u);
+  bool fading_any = fading_out_or_hidden || alpha < 0.999f || (fflags & 0x0Cu);
+  if (in_drown ? fading_any : fading_out_or_hidden) {
     c->flags |= CUCCO_F_FADE;
     c->model_alpha = alpha;
     c->model_fade_step = (step > 0.0f && step <= 1.0f) ? step : (1.0f / 6.0f);
@@ -2477,7 +2495,7 @@ static void restore_model_fade(uintptr_t actor, const memfile_cucco_t *c)
   uintptr_t vis_p = actor_vis_flags_addr(actor, true);
   if (vis_p) {
     uint8_t cur = *(const uint8_t *)vis_p;
-    *(volatile uint8_t *)vis_p = (uint8_t)((cur & ~0x34u) | (c->model_vis_flags & 0x34u));
+    *(volatile uint8_t *)vis_p = (uint8_t)((cur & ~0x30u) | (c->model_vis_flags & 0x30u));
   }
 }
 
@@ -2490,7 +2508,6 @@ static bool capture_cucco_state(uintptr_t actor, uint64_t instance_id, uint32_t 
   out->air_val = -1.0f;
   if (read_home_pos(actor, out->home_pos))
     out->flags |= CUCCO_F_HOME;
-  capture_model_fade(actor, out);
 
   uintptr_t ctrl = 0;
   uintptr_t unit = cucco_drown_unit(actor, &ctrl);
@@ -2526,13 +2543,14 @@ static bool capture_cucco_state(uintptr_t actor, uint64_t instance_id, uint32_t 
           out->air_val = aval;
       }
     }
-    uintptr_t ctrl_bb = sys_ptr(ctrl + 0x1F8);
-    if (ctrl_bb && !(ctrl_bb & 7u) && sys_mapped(ctrl_bb, BB_STRUCT_LEN, SYS_PERM_R)) {
+    uintptr_t local_bb = unit_local_blackboard(unit, ctrl, false);
+    if (local_bb) {
       int32_t lwc = 0;
-      if (bb_read_s32(ctrl_bb, "LandingWaterCount", &lwc))
+      if (bb_read_s32(local_bb, "LandingWaterCount", &lwc))
         out->landing_water_count = lwc;
     }
   }
+  capture_model_fade(actor, out, (out->flags & CUCCO_F_DROWN) != 0);
   if (out->flags & (CUCCO_F_DROWN | CUCCO_F_FADE))
     log_printf("memfile save: cucco id=%#lx flags=%#x node=%u ctr=%.1f lwc=%d alpha=%.2f fflags=%#x fact=%u vflags=%#x", /* not menu text */
                (unsigned long)instance_id, (unsigned)out->flags, (unsigned)out->active_node, (double)out->counter_val,
@@ -2549,7 +2567,10 @@ typedef struct {
   uintptr_t       actor;
   memfile_cucco_t cucco;
   int             frames;
+  int             delay;
   bool            lwc_set;
+  bool            logged_req;
+  bool            logged_enter;
 } drown_job_t;
 
 typedef struct {
@@ -2577,6 +2598,8 @@ static uintptr_t     held_spawn_handle;
 static uintptr_t     held_target_actor;
 static int           held_settle_frames;
 static bool          held_spawn_tried;
+static uintptr_t     spawned_held_actors[HELD_SPAWNED_MAX];
+static int           spawned_held_count;
 
 static void clear_post_load_jobs(void)
 {
@@ -2647,7 +2670,293 @@ static void watch_nearby_cucco(uintptr_t actor, const memfile_t *st)
   }
 }
 
-static void queue_drown_job(uintptr_t actor, const memfile_cucco_t *c)
+static bool cucco_fade_active(const memfile_cucco_t *c)
+{
+  return (c->flags & CUCCO_F_FADE) &&
+         (c->model_alpha < 0.999f || (c->model_fade_flags & 0x0Cu) || c->model_fade_active ||
+          (c->model_vis_flags & 0x30u));
+}
+
+/* Kokko.action.interruptdrown.module Enter (node 122) sets IsForceWarp = !IsSafeLandedFromDrown and
+ * node 124 then clears IsSafeLandedFromDrown. Set IsSafeLandedFromDrown = 1 before entering for early
+ * stages (IN_WATER/LOOK/JUMP) so node 123 doesn't jump straight to FadeOut + SINK; set 0 for SINK/FADE_IN/LAND. */
+static bool cucco_want_force_warp(const memfile_cucco_t *c)
+{
+  if (c->active_node == CUCCO_NODE_SINK || c->active_node == CUCCO_NODE_FADE_IN || c->active_node == CUCCO_NODE_LAND)
+    return true;
+  if (c->active_node == 0xFFFFu)
+    return cucco_fade_active(c);
+  return false;
+}
+
+static void cucco_prep_drown_enter(uintptr_t actor, const memfile_cucco_t *c)
+{
+  uintptr_t own_bb = actor_own_blackboard(actor);
+  if (own_bb)
+    bb_write_bool(own_bb, "IsSafeLandedFromDrown", cucco_want_force_warp(c) ? 0u : 1u);
+}
+
+/* Flags 0x501 = 0x400 (skip [bsa+0x3C68] OriginalActionVerbArg filter) | 0x100 (force restart) | 0x001 (cancel ActionSeq). */
+#define BSA_VERB_FORCE_DIRECT 0x501u
+
+static uint32_t bsa_slot0_verb(uintptr_t bsa)
+{
+  if (!bsa || !sys_mapped(bsa + BSA_ACTION_SLOTS, 8, SYS_PERM_R))
+    return 0;
+  uintptr_t slot0 = sys_ptr(bsa + BSA_ACTION_SLOTS);
+  if (!slot0 || (slot0 & 7u) || !sys_mapped(slot0, 0x50, SYS_PERM_R))
+    return 0;
+  uint32_t v28 = 0, v4c = 0;
+  memcpy(&v28, (const void *)(slot0 + 0x28), 4);
+  memcpy(&v4c, (const void *)(slot0 + 0x4C), 4);
+  return v28 == 0x11Au ? v4c : v28;
+}
+
+static bool aib_file_has_name(uintptr_t file, const char *needle)
+{
+  if (!file || !sys_mapped(file, 0x80, SYS_PERM_R) || !bytes_equal((const void *)file, "AIB ", 4))
+    return false;
+  uint32_t pool = *(const uint32_t *)(file + 0x24);
+  uint32_t fn_off = *(const uint32_t *)(file + 0x08);
+  uint32_t offs[2] = { pool, fn_off && fn_off < 0x100000u ? pool + fn_off : 0u };
+  for (int k = 0; k < 2; k++) {
+    uint32_t off = offs[k];
+    if (off < 0x80u || off > 0x1000000u)
+      continue;
+    size_t span = sys_mapped(file + off, 96, SYS_PERM_R) ? 96u
+                : (sys_mapped(file + off, 32, SYS_PERM_R) ? 32u : 0u);
+    if (!span)
+      continue;
+    const char *name = (const char *)(file + off);
+    for (size_t i = 0; i < span && name[i]; i++)
+      if (starts_ci(name + i, needle))
+        return true;
+  }
+  return false;
+}
+
+/* Check an AIController's AINB name via its root unit ([[ctrl+0x20]] -> +0x10 def -> +0x10 file)
+ * or its definitions array (ctrl+0x168/+0x170). */
+static bool ai_wrapper_has_name(uintptr_t wrapper, const char *needle)
+{
+  if (!wrapper || (wrapper & 7u) || !sys_mapped(wrapper, 0x1B0, SYS_PERM_R | SYS_PERM_W))
+    return false;
+  uintptr_t ptr = sys_ptr(wrapper + 0x20);
+  uintptr_t unit = ptr && !(ptr & 7u) && sys_mapped(ptr, 8, SYS_PERM_R) ? sys_ptr(ptr) : 0;
+  uintptr_t def = unit && !(unit & 7u) && sys_mapped(unit, 0x18, SYS_PERM_R) ? sys_ptr(unit + 0x10) : 0;
+  uintptr_t file = def && !(def & 7u) && sys_mapped(def, 0x18, SYS_PERM_R) ? sys_ptr(def + 0x10) : 0;
+  if (aib_file_has_name(file, needle))
+    return true;
+  uint32_t n_defs = 0;
+  if (sys_read32(wrapper + 0x168, &n_defs) && n_defs && n_defs <= 0x15Eu) {
+    uintptr_t defs = sys_ptr(wrapper + 0x170);
+    if (defs && !(defs & 7u) && sys_mapped(defs, (size_t)n_defs * 8u, SYS_PERM_R)) {
+      for (uint32_t i = 0; i < n_defs; i++) {
+        uintptr_t d = sys_ptr(defs + (size_t)i * 8u);
+        uintptr_t f = d && !(d & 7u) && sys_mapped(d, 0x18, SYS_PERM_R) ? sys_ptr(d + 0x10) : 0;
+        if (aib_file_has_name(f, needle))
+          return true;
+      }
+    }
+  }
+  return false;
+}
+
+static uintptr_t bsa_interruptseq_ctrl(uintptr_t actor, uintptr_t bsa, int *idx_out)
+{
+  if (idx_out)
+    *idx_out = -1;
+  if (!bsa || !sys_mapped(bsa + BSA_ACTION_HOLDER, 8, SYS_PERM_R))
+    return 0;
+  uintptr_t holder = sys_ptr(bsa + BSA_ACTION_HOLDER);
+  if (!holder || (holder & 7u) || !sys_mapped(holder, 0x10, SYS_PERM_R))
+    return 0;
+  uint32_t count = *(const uint32_t *)holder;
+  uintptr_t elems = sys_ptr(holder + 0x08);
+  if (count && count <= 64u && elems && !(elems & 7u) &&
+      sys_mapped(elems, (size_t)count * 8u, SYS_PERM_R)) {
+    for (uint32_t i = 0; i < count; i++) {
+      uintptr_t entry = sys_ptr(elems + (size_t)i * 8u);
+      if (!entry || (entry & 7u) || !sys_mapped(entry, 0x20, SYS_PERM_R))
+        continue;
+      uintptr_t wrapper = sys_ptr(entry + 0x18);
+      if (ai_wrapper_has_name(wrapper, "interruptseq")) {
+        if (idx_out)
+          *idx_out = (int)i;
+        return wrapper;
+      }
+    }
+    /* Engine hardcodes elems[6] (+0x30) -> [entry+0x18] for InterruptSeq (1.1.1 0xC1D6C, 1.0.0 0x95674). */
+    if (count >= 7u) {
+      uintptr_t e6 = sys_ptr(elems + 6u * 8u);
+      uintptr_t w6 = e6 && !(e6 & 7u) && sys_mapped(e6, 0x20, SYS_PERM_R) ? sys_ptr(e6 + 0x18) : 0;
+      if (w6 && !(w6 & 7u) && sys_mapped(w6, 0x200, SYS_PERM_R | SYS_PERM_W) &&
+          sys_ptr(w6 + 0x1F0) == actor) {
+        if (idx_out)
+          *idx_out = 106;
+        return w6;
+      }
+    }
+  }
+  /* Secondary direct AIController* array at [holder+0x10/+0x18] (1.1.1 0xD5DB0). */
+  uint32_t cnt2 = 0;
+  uintptr_t elems2 = 0;
+  if (sys_mapped(holder, 0x20, SYS_PERM_R)) {
+    cnt2 = *(const uint32_t *)(holder + 0x10);
+    elems2 = sys_ptr(holder + 0x18);
+    if (cnt2 && cnt2 <= 64u && elems2 && !(elems2 & 7u) &&
+        sys_mapped(elems2, (size_t)cnt2 * 8u, SYS_PERM_R)) {
+      for (uint32_t i = 0; i < cnt2; i++) {
+        uintptr_t ctrl = sys_ptr(elems2 + (size_t)i * 8u);
+        if (ai_wrapper_has_name(ctrl, "interruptseq")) {
+          if (idx_out)
+            *idx_out = 200 + (int)i;
+          return ctrl;
+        }
+      }
+    }
+  }
+  uintptr_t e6 = (count >= 7u && count <= 64u && elems && !(elems & 7u) &&
+                  sys_mapped(elems + 48u, 8, SYS_PERM_R)) ? sys_ptr(elems + 48u) : 0;
+  uintptr_t w6 = e6 && !(e6 & 7u) && sys_mapped(e6, 0x20, SYS_PERM_R) ? sys_ptr(e6 + 0x18) : 0;
+  uintptr_t w6_act = w6 && !(w6 & 7u) && sys_mapped(w6, 0x200, SYS_PERM_R) ? sys_ptr(w6 + 0x1F0) : 0;
+  uintptr_t w6_p20 = w6 && !(w6 & 7u) && sys_mapped(w6, 0x28, SYS_PERM_R) ? sys_ptr(w6 + 0x20) : 0;
+  log_printf("memfiles: intseq miss holder=%#lx cnt=%u elems=%#lx e6=%#lx w6=%#lx w6act=%#lx w6p20=%#lx cnt2=%u e2=%#lx", /* not menu text */
+             (unsigned long)holder, (unsigned)count, (unsigned long)elems, (unsigned long)e6,
+             (unsigned long)w6, (unsigned long)w6_act, (unsigned long)w6_p20, (unsigned)cnt2, (unsigned long)elems2);
+  return 0;
+}
+
+/* Enter InterruptDrown (0x9D) through Kokko.interruptseq.root (SelectorBSAKokkoInterruptAction -> YesInterrupt ->
+ * ExecuteBSASetInterruptActionVerb), matching how the game enters drowning naturally (FINDINGS 9.48). Calling
+ * BSAComponent::setActionVerb alone leaves InterruptSeq in NoInterrupt (or holding 0x9E), causing the next frame's
+ * BSAComponent tick to fall back to Wait (0x28) and then re-enter InterruptStruggle (0x9E) when held out of water.
+ * Once InterruptSeq is in YesInterrupt(0x9D), selectInterruptVerb sees cur_verb == 0x9D and returns 0 so
+ * InterruptStruggle never runs (preserving frozen WarpPos while held) until InterruptDrown completes. */
+static int cucco_trigger_drown_interrupt(uintptr_t actor, uintptr_t bsa, const memfile_cucco_t *c,
+                                         int *via_out, int *diag_out)
+{
+  if (via_out)
+    *via_out = 0;
+  int diag = 0;
+  cucco_prep_drown_enter(actor, c);
+  if (bsa && z64hd_game && z64hd_game->ai_controller_update) {
+    int cidx = -1;
+    uintptr_t intseq = bsa_interruptseq_ctrl(actor, bsa, &cidx);
+    uintptr_t comps = sys_mapped(actor + A_COMPONENTS, 8, SYS_PERM_R) ? sys_ptr(actor + A_COMPONENTS) : 0;
+    uintptr_t phys = comps && !(comps & 7u) && sys_mapped(comps + ACOMP_PHYSICS, 8, SYS_PERM_R)
+                     ? sys_ptr(comps + ACOMP_PHYSICS) : 0;
+    uintptr_t p20 = phys && !(phys & 7u) && sys_mapped(phys + 0x20, 8, SYS_PERM_R) ? sys_ptr(phys + 0x20) : 0;
+    if (!intseq) {
+      diag = 1;
+    } else if (!p20 || (p20 & 7u) || !sys_mapped(p20, 0x18, SYS_PERM_R)) {
+      diag = 2;
+    } else {
+      uintptr_t cct = sys_ptr(p20 + 0x10);
+      uintptr_t winfo = 0, water = 0;
+      uint16_t orig_1d0 = 0;
+      uint8_t  orig_190 = 0;
+      float    orig_depth = 0.0f, orig_f78 = 0.0f, orig_f38 = 0.0f;
+      bool armed = false;
+
+      if (cct && !(cct & 7u) && sys_mapped(cct + 0x08, 8, SYS_PERM_R)) {
+        uintptr_t c8 = sys_ptr(cct + 0x08);
+        uintptr_t wi = c8 && !(c8 & 7u) && sys_mapped(c8 + 0x38, 8, SYS_PERM_R) ? sys_ptr(c8 + 0x38) : 0;
+        if (wi && !(wi & 7u) && sys_mapped(wi, 0x1D2, SYS_PERM_R | SYS_PERM_W)) {
+          winfo = wi;
+          memcpy(&orig_1d0, (const void *)(winfo + 0x1D0), 2);
+          orig_190 = *(const uint8_t *)(winfo + 0x190);
+          memcpy(&orig_depth, (const void *)(winfo + 0x120), 4);
+          uint16_t new_1d0 = (uint16_t)(orig_1d0 | 1u);
+          float new_depth = 100.0f;
+          memcpy((void *)(winfo + 0x1D0), &new_1d0, 2);
+          *(volatile uint8_t *)(winfo + 0x190) = (uint8_t)(orig_190 | 1u);
+          memcpy((void *)(winfo + 0x120), &new_depth, 4);
+          armed = true;
+        }
+      } else if (sys_mapped(p20, 0x198, SYS_PERM_R)) {
+        uintptr_t body = sys_ptr(p20 + 0x190);
+        if (body && !(body & 7u) && sys_mapped(body, 0x218, SYS_PERM_R)) {
+          uintptr_t w = sys_ptr(body + 0x210);
+          if (w && !(w & 7u) && sys_mapped(w, 0x7C, SYS_PERM_R | SYS_PERM_W)) {
+            float body_y = 0.0f;
+            memcpy(&body_y, (const void *)(body + 0x9C), 4);
+            water = w;
+            memcpy(&orig_f78, (const void *)(water + 0x78), 4);
+            memcpy(&orig_f38, (const void *)(water + 0x38), 4);
+            float one = 1.0f, hi = body_y + 100.0f;
+            memcpy((void *)(water + 0x78), &one, 4);
+            memcpy((void *)(water + 0x38), &hi, 4);
+            armed = true;
+          }
+        }
+      }
+
+      if (!armed) {
+        diag = cct ? 3 : 4;
+      } else {
+        /* Clear slot0 "already requested this frame" so ExecuteBSASetInterruptActionVerb::enter isn't rejected. */
+        if (sys_mapped(bsa + BSA_ACTION_SLOTS, 8, SYS_PERM_R)) {
+          uintptr_t slot0 = sys_ptr(bsa + BSA_ACTION_SLOTS);
+          if (slot0 && !(slot0 & 7u) && sys_mapped(slot0 + BSA_SLOT_FLAGS, 1, SYS_PERM_R | SYS_PERM_W))
+            *(volatile uint8_t *)(slot0 + BSA_SLOT_FLAGS) &= (uint8_t)~2u;
+        }
+        /* Temporarily clear bit 3 ("forbid interrupt") on cur_verb's flag entry if set (selectInterruptVerb). */
+        uint32_t sv = bsa_slot0_verb(bsa);
+        uintptr_t vflag_p = 0;
+        uint8_t orig_vflag = 0;
+        if (sv < 282u && sys_mapped(bsa + 0x4B0u + (size_t)sv * 16u + 9u, 1, SYS_PERM_R | SYS_PERM_W)) {
+          vflag_p = bsa + 0x4B0u + (size_t)sv * 16u + 9u;
+          orig_vflag = *(const uint8_t *)vflag_p;
+          if (orig_vflag & 8u)
+            *(volatile uint8_t *)vflag_p = (uint8_t)(orig_vflag & ~8u);
+          else
+            vflag_p = 0;
+        }
+
+        float dt0 = 1.0f / 60.0f, dt1 = 1.0f / 60.0f;
+        if (sys_mapped(bsa + 0x38, 8, SYS_PERM_R)) {
+          float a = 0.0f, b = 0.0f;
+          memcpy(&a, (const void *)(bsa + 0x38), 4);
+          memcpy(&b, (const void *)(bsa + 0x3C), 4);
+          if (a == a && a > 0.0f && a < 10.0f)
+            dt0 = a;
+          if (b == b && b > 0.0f && b < 10.0f)
+            dt1 = b;
+        }
+
+        MAIN_FN(ai_ctrl_update_t, z64hd_game->ai_controller_update)(intseq, dt0, dt1);
+
+        if (vflag_p)
+          *(volatile uint8_t *)vflag_p = orig_vflag;
+        if (winfo) {
+          memcpy((void *)(winfo + 0x1D0), &orig_1d0, 2);
+          *(volatile uint8_t *)(winfo + 0x190) = orig_190;
+          memcpy((void *)(winfo + 0x120), &orig_depth, 4);
+        } else if (water) {
+          memcpy((void *)(water + 0x78), &orig_f78, 4);
+          memcpy((void *)(water + 0x38), &orig_f38, 4);
+        }
+
+        if (bsa_slot0_verb(bsa) == ACTION_VERB_DROWN) {
+          if (via_out)
+            *via_out = 1;
+          if (diag_out)
+            *diag_out = cidx;
+          return 0;
+        }
+        diag = 10 + cidx;
+      }
+    }
+  }
+  if (via_out)
+    *via_out = 2;
+  if (diag_out)
+    *diag_out = diag;
+  return bsa_request_verb(bsa, ACTION_VERB_DROWN, 0, BSA_VERB_FORCE_DIRECT);
+}
+
+static void queue_drown_job(uintptr_t actor, const memfile_cucco_t *c, int delay)
 {
   if (!actor || !c || !(c->flags & CUCCO_F_DROWN))
     return;
@@ -2656,11 +2965,22 @@ static void queue_drown_job(uintptr_t actor, const memfile_cucco_t *c)
       return;
   for (int i = 0; i < DROWN_JOBS_MAX; i++) {
     if (!drown_jobs[i].active) {
-      drown_jobs[i] = (drown_job_t){ .active = true, .actor = actor, .cucco = *c, .frames = 0, .lwc_set = false };
-      uintptr_t bsa = actor_bsa_comp(actor);
-      uint32_t cur_verb = 0;
-      if (bsa && (!sys_read32(bsa + BSA_CUR_VERB, &cur_verb) || cur_verb != ACTION_VERB_DROWN))
-        bsa_request_verb(bsa, ACTION_VERB_DROWN, 0, 0x101u);
+      drown_jobs[i] = (drown_job_t){
+        .active = true, .actor = actor, .cucco = *c, .frames = 0, .delay = delay, .lwc_set = false,
+      };
+      if (delay <= 0 && sys_mapped(actor + A_STATE, 4, SYS_PERM_R) &&
+          *(const uint32_t *)(actor + A_STATE) == 4u) {
+        uintptr_t bsa = actor_bsa_comp(actor);
+        uint32_t cur_verb = 0;
+        if (bsa && (!sys_read32(bsa + BSA_CUR_VERB, &cur_verb) || cur_verb != ACTION_VERB_DROWN)) {
+          int via = 0, diag = 0;
+          int rc = cucco_trigger_drown_interrupt(actor, bsa, c, &via, &diag);
+          drown_jobs[i].logged_req = true;
+          log_printf("memfiles: drown_job req %#lx node=%u ctr=%.1f lwc=%d verb=%#x slot0=%#x via=%d diag=%d rc=%d", /* not menu text */
+                     (unsigned long)actor, (unsigned)c->active_node, (double)c->counter_val,
+                     (int)c->landing_water_count, (unsigned)cur_verb, (unsigned)bsa_slot0_verb(bsa), via, diag, rc);
+        }
+      }
       return;
     }
   }
@@ -2675,8 +2995,7 @@ static void set_counter_elapsed(uintptr_t node, float val)
 
 static void step_drown_job(drown_job_t *j)
 {
-  j->frames++;
-  if (j->frames > DROWN_RESTORE_TIMEOUT || !sys_mapped(j->actor, A_PREACTOR + 8, SYS_PERM_R)) {
+  if (!sys_mapped(j->actor, A_PREACTOR + 8, SYS_PERM_R)) {
     j->active = false;
     return;
   }
@@ -2685,6 +3004,22 @@ static void step_drown_job(drown_job_t *j)
     j->active = false;
     return;
   }
+  if (j->delay > 0) {
+    j->delay--;
+    return;
+  }
+  j->frames++;
+  if (j->frames > DROWN_RESTORE_TIMEOUT) {
+    log_printf("memfiles: drown_job timeout %#lx want=%u verb=%#x slot0=%#x state=%u", /* not menu text */
+               (unsigned long)j->actor, (unsigned)j->cucco.active_node,
+               (unsigned)actor_cur_verb(j->actor), (unsigned)bsa_slot0_verb(actor_bsa_comp(j->actor)),
+               (unsigned)state);
+    j->active = false;
+    return;
+  }
+  /* Wait for LOD-paused / waking Cuccos (state 5/6) to reach state 4 before spending verb retries. */
+  if (state != 4u)
+    return;
   uintptr_t ctrl = 0;
   uintptr_t unit = cucco_drown_unit(j->actor, &ctrl);
   if (!unit || !ctrl)
@@ -2693,16 +3028,33 @@ static void step_drown_job(drown_job_t *j)
   uint32_t cur_verb = 0;
   bool in_drown = bsa && sys_read32(bsa + BSA_CUR_VERB, &cur_verb) && cur_verb == ACTION_VERB_DROWN;
   if (!in_drown) {
-    if (j->frames <= 12)
-      bsa_request_verb(bsa, ACTION_VERB_DROWN, 0, 0x101u);
+    /* If InterruptSeq just switched slot0 to InterruptDrown last frame, wait 1 tick for bsa+0x54 to confirm it stuck. */
+    if (bsa_slot0_verb(bsa) == ACTION_VERB_DROWN && j->frames < 4)
+      return;
+    if (j->frames <= 20) {
+      int via = 0, diag = 0;
+      int rc = cucco_trigger_drown_interrupt(j->actor, bsa, &j->cucco, &via, &diag);
+      if (!j->logged_req) {
+        j->logged_req = true;
+        log_printf("memfiles: drown_job req %#lx node=%u ctr=%.1f lwc=%d verb=%#x slot0=%#x via=%d diag=%d rc=%d", /* not menu text */
+                   (unsigned long)j->actor, (unsigned)j->cucco.active_node, (double)j->cucco.counter_val,
+                   (int)j->cucco.landing_water_count, (unsigned)cur_verb, (unsigned)bsa_slot0_verb(bsa), via, diag, rc);
+      }
+    }
     return;
   }
+  if (!j->logged_enter) {
+    j->logged_enter = true;
+    log_printf("memfiles: drown_job entered %#lx want=%u ctr=%.1f lwc=%d (+%df)", /* not menu text */
+               (unsigned long)j->actor, (unsigned)j->cucco.active_node, (double)j->cucco.counter_val,
+               (int)j->cucco.landing_water_count, j->frames);
+  }
 
-  uintptr_t ctrl_bb = sys_ptr(ctrl + 0x1F8);
-  bool have_ctrl_bb = ctrl_bb && !(ctrl_bb & 7u) && sys_mapped(ctrl_bb, BB_STRUCT_LEN, SYS_PERM_R | SYS_PERM_W);
+  uintptr_t local_bb = unit_local_blackboard(unit, ctrl, true);
   uint16_t want = j->cucco.active_node;
   if (want == 0xFFFFu) {
-    restore_model_fade(j->actor, &j->cucco);
+    if (cucco_fade_active(&j->cucco))
+      restore_model_fade(j->actor, &j->cucco);
     j->active = false;
     return;
   }
@@ -2735,22 +3087,24 @@ static void step_drown_job(drown_job_t *j)
     if (n35 && unit_node_counting(unit, n35, CUCCO_NODE_IN_WATER))
       set_counter_elapsed(n35, 30.0f);
     if (n125 && unit_node_counting(unit, n125, CUCCO_NODE_LOOK)) {
-      if (have_ctrl_bb && !j->lwc_set) {
-        bb_write_s32(ctrl_bb, "LandingWaterCount", j->cucco.landing_water_count);
+      if (local_bb && !j->lwc_set) {
+        bb_write_s32(local_bb, "LandingWaterCount", j->cucco.landing_water_count);
         j->lwc_set = true;
       }
       set_counter_elapsed(n125, 120.0f);
     }
     if (n77 && unit_node_counting(unit, n77, CUCCO_NODE_JUMP)) {
-      if (have_ctrl_bb && !j->lwc_set) {
-        bb_write_s32(ctrl_bb, "LandingWaterCount", j->cucco.landing_water_count);
+      if (local_bb && !j->lwc_set) {
+        bb_write_s32(local_bb, "LandingWaterCount", j->cucco.landing_water_count);
         j->lwc_set = true;
       }
       set_counter_elapsed(n77, j->cucco.counter_val);
-      if (j->cucco.air_val >= 0.0f) {
-        uintptr_t n119 = unit_counter_node(unit, CUCCO_NODE_JUMP_AIR);
-        if (n119 && unit_node_counting(unit, n119, CUCCO_NODE_JUMP_AIR))
+      uintptr_t n119 = unit_counter_node(unit, CUCCO_NODE_JUMP_AIR);
+      if (n119 && unit_node_counting(unit, n119, CUCCO_NODE_JUMP_AIR)) {
+        if (j->cucco.air_val >= 0.0f)
           set_counter_elapsed(n119, j->cucco.air_val);
+        else if (j->cucco.counter_val >= 10.0f)
+          set_counter_elapsed(n119, 10.0f);
       }
       j->active = false;
     }
@@ -2758,9 +3112,9 @@ static void step_drown_job(drown_job_t *j)
   }
 
   /* SINK (14), FADE_IN (18), or LAND (31): skip jump loop via IsForceWarp / LandingWaterCount=4. */
-  if (have_ctrl_bb) {
-    bb_write_bool(ctrl_bb, "IsForceWarp", 1);
-    bb_write_s32(ctrl_bb, "LandingWaterCount", 4);
+  if (local_bb) {
+    bb_write_bool(local_bb, "IsForceWarp", 1);
+    bb_write_s32(local_bb, "LandingWaterCount", 4);
   }
   if (n35 && unit_node_counting(unit, n35, CUCCO_NODE_IN_WATER))
     set_counter_elapsed(n35, 30.0f);
@@ -2805,11 +3159,11 @@ static void step_post_load_jobs(void)
   uintptr_t link = link_actor();
   if (loading || !link) {
     clear_post_load_jobs();
+    spawned_held_count = 0;
     return;
   }
-  for (int i = 0; i < DROWN_JOBS_MAX; i++)
-    if (drown_jobs[i].active)
-      step_drown_job(&drown_jobs[i]);
+  if (gd_game_paused(0, 0))
+    return;
   if (held_reapply_frames > 0 && held_reapply_actor) {
     held_reapply_frames--;
     if (held_reapply_slot >= 0 && held_reapply_slot < MEMFILE_SLOTS &&
@@ -2824,6 +3178,9 @@ static void step_post_load_jobs(void)
     if (held_reapply_frames <= 0)
       held_reapply_actor = 0;
   }
+  for (int i = 0; i < DROWN_JOBS_MAX; i++)
+    if (drown_jobs[i].active)
+      step_drown_job(&drown_jobs[i]);
   if (held_watch_frames > 0 && held_watch_actor) {
     held_watch_frames--;
     int f = HELD_WATCH_FRAMES - held_watch_frames;
@@ -3226,16 +3583,21 @@ static void restore_actor_cb(uintptr_t actor, void *vctx)
       c->bb_set++;
     }
     if (is_cucco_name(name)) {
+      bool is_held = c->st->held.valid && c->st->held.instance_id && c->st->held.instance_id == id;
       if (c->st->cuccos && c->st->cucco_count) {
         for (uint32_t ci = 0; ci < c->st->cucco_count; ci++) {
           const memfile_cucco_t *cc = &c->st->cuccos[ci];
           if (cc->instance_id == id && (!cc->name_hash || cc->name_hash == nhash)) {
             if (cc->flags & CUCCO_F_HOME)
               write_home_pos(actor, cc->home_pos);
-            if (cc->flags & CUCCO_F_DROWN)
-              queue_drown_job(actor, cc);
-            else if (cc->flags & CUCCO_F_FADE)
-              restore_model_fade(actor, cc);
+            /* Defer drown/fade restore for the held Cucco until L_HELD finishes binding it to Link,
+             * otherwise lifter_force_lift's bind message interrupts InterruptDrown with InterruptStruggle. */
+            if (!is_held) {
+              if (cc->flags & CUCCO_F_DROWN)
+                queue_drown_job(actor, cc, 0);
+              else if (cucco_fade_active(cc))
+                restore_model_fade(actor, cc);
+            }
             break;
           }
         }
@@ -3411,12 +3773,61 @@ static void find_held_cb(uintptr_t actor, void *vctx)
     return;
   if (c->name_hash && fnv1a_str((const char *)name_p) != c->name_hash)
     return;
+  /* Accept any live Banc actor (including state 5/6 LOD-paused or still appearing) so step_held_restore
+   * wakes/waits for the real Banc actor instead of spawning a duplicate id=0 clone. */
   uint32_t state = *(const uint32_t *)(actor + A_STATE);
-  if ((state & ~1u) != 4u)
-    return;
-  if (!actor_liftable_comp(actor))
+  if (state >= 7u)
     return;
   c->found = actor;
+}
+
+static void record_spawned_held_actor(uintptr_t actor)
+{
+  if (!actor)
+    return;
+  for (int i = 0; i < spawned_held_count; i++)
+    if (spawned_held_actors[i] == actor)
+      return;
+  if (spawned_held_count < HELD_SPAWNED_MAX)
+    spawned_held_actors[spawned_held_count++] = actor;
+  else
+    spawned_held_actors[HELD_SPAWNED_MAX - 1] = actor;
+}
+
+typedef struct {
+  uintptr_t link;
+  uint32_t  deleted;
+} del_spawned_ctx_t;
+
+static void delete_spawned_held_cb(uintptr_t actor, void *vctx)
+{
+  del_spawned_ctx_t *c = (del_spawned_ctx_t *)vctx;
+  if (actor == c->link || !z64hd_game || !z64hd_game->actor_request_delete)
+    return;
+  uint64_t id = 0;
+  if (actor_preactor_id(actor, &id))
+    return; /* never delete a Banc actor even if an address was reused */
+  if (*(const uint32_t *)(actor + A_STATE) >= 7u)
+    return;
+  for (int i = 0; i < spawned_held_count; i++) {
+    if (spawned_held_actors[i] == actor) {
+      MAIN_FN(actor_req_del_t, z64hd_game->actor_request_delete)(actor, 0);
+      spawned_held_actors[i] = 0;
+      c->deleted++;
+      break;
+    }
+  }
+}
+
+static void delete_spawned_held_actors(void)
+{
+  if (!spawned_held_count || !z64hd_game || !z64hd_game->actor_request_delete)
+    return;
+  del_spawned_ctx_t ctx = { link_actor(), 0 };
+  walk_actor_tree(delete_spawned_held_cb, &ctx);
+  spawned_held_count = 0;
+  if (ctx.deleted)
+    log_printf("memfiles: cleaned up %u previously spawned held actor(s)", (unsigned)ctx.deleted); /* not menu text */
 }
 
 static void apply_held_actor_state(uintptr_t target, const memfile_held_t *h)
@@ -3440,7 +3851,7 @@ static void apply_held_actor_state(uintptr_t target, const memfile_held_t *h)
   if (h->flags & HELD_F_CUCCO) {
     if (h->cucco.flags & CUCCO_F_HOME)
       write_home_pos(target, h->cucco.home_pos);
-    if (h->cucco.flags & CUCCO_F_FADE)
+    if (!(h->cucco.flags & CUCCO_F_DROWN) && cucco_fade_active(&h->cucco))
       restore_model_fade(target, &h->cucco);
   }
 }
@@ -3534,6 +3945,7 @@ static void step_held_restore(const memfile_t *st)
       spawn_poll_t sp = actor_spawn_poll(&held_spawn_handle, &spawned);
       if (sp == SPAWN_MADE && spawned) {
         held_target_actor = spawned;
+        record_spawned_held_actor(spawned);
       } else if (sp == SPAWN_FAILED || phase_frames > HELD_SPAWN_TIMEOUT) {
         if (held_spawn_handle)
           actor_spawn_cancel(&held_spawn_handle);
@@ -3556,6 +3968,7 @@ static void step_held_restore(const memfile_t *st)
           return;
         if (!held_spawn_tried && h->pack_name[0]) {
           held_spawn_tried = true;
+          delete_spawned_held_actors();
           float spos[3] = {
             st->have_pos ? (float)st->x : h->pos[0],
             st->have_pos ? (float)st->y : h->pos[1],
@@ -3587,8 +4000,11 @@ static void step_held_restore(const memfile_t *st)
     return;
   }
   if ((tstate & ~1u) != 4u || !actor_liftable_comp(held_target_actor)) {
+    /* Keep the Banc actor positioned at Link while waiting for state 6/init to reach 4/5. */
+    actor_apply_transform(held_target_actor, h->pos, h->rot);
     if (phase_frames > HELD_SPAWN_TIMEOUT) {
-      log_printf("memfile %d load: held actor %s never became liftable", active_slot + 1, h->pack_name); /* not menu text */
+      log_printf("memfile %d load: held actor %s never became liftable (state=%u)", active_slot + 1, h->pack_name, /* not menu text */
+                 (unsigned)tstate);
       restore_link_extra(st);
       begin_camera_or_finish(st);
     }
@@ -3632,6 +4048,8 @@ static void step_held_restore(const memfile_t *st)
       held_reapply_frames = HELD_REAPPLY_BB;
       held_reapply_slot = active_slot;
     }
+    if ((h->flags & HELD_F_CUCCO) && (h->cucco.flags & CUCCO_F_DROWN))
+      queue_drown_job(held_target_actor, &h->cucco, 0);
     held_watch_actor = held_target_actor;
     held_watch_frames = HELD_WATCH_FRAMES;
     held_watch_lstate = 3u;
@@ -3639,6 +4057,8 @@ static void step_held_restore(const memfile_t *st)
       sys_read32(lifter + LIFTER_STATE, &held_watch_lstate);
     held_watch_astate = tstate;
     held_watch_verb = actor_cur_verb(held_target_actor);
+  } else if ((h->flags & HELD_F_CUCCO) && (h->cucco.flags & CUCCO_F_DROWN)) {
+    queue_drown_job(held_target_actor, &h->cucco, 0);
   }
   held_target_actor = 0;
   held_settle_frames = 0;
@@ -3993,12 +4413,14 @@ static void step_saving(uint8_t *mgr, uint8_t *desc0)
 static void trigger_reset_gimmick(void)
 {
   drop_link_held_actor();
+  delete_spawned_held_actors();
   reset_preactor_flags();
   gd_poke_int(F_RESET_GIMMICK_OPT, 0);
   gd_set_int(F_RESET_GIMMICK_OPT, 0);
   patch_main_module();
   gd_set_bool(F_REQ_RESET_GIMMICK, true);
   saw_reset_req = false;
+  reset_unpaused_frames = 0;
   set_phase(L_FAST_WAIT_RESET);
 }
 
@@ -4045,6 +4467,8 @@ static void step_fast_load(const memfile_t *st, const uint8_t *desc0)
     case L_FAST_WAIT_RESET: {
       if (st->have_void_ring && near_saved_pos(st))
         restore_void_ring(st);
+      if (!gd_game_paused(0, 0))
+        reset_unpaused_frames++;
       bool req = false;
       gd_get_bool(F_REQ_RESET_GIMMICK, &req);
       if (req)
@@ -4053,7 +4477,7 @@ static void step_fast_load(const memfile_t *st, const uint8_t *desc0)
         clear_overrides();
         restore_vitals_and_gear(st);
         begin_move_or_camera(st);
-      } else if (phase_frames > RESET_TIMEOUT) {
+      } else if (reset_unpaused_frames > RESET_TIMEOUT) {
         clear_overrides();
         log_printf("memfile %d load: ResetGimmick timed out", active_slot + 1); /* not menu text */
         restore_vitals_and_gear(st);
