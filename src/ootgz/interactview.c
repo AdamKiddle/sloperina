@@ -690,6 +690,17 @@ void interactview_door_text(char *buf, int len)
   snprintf(buf, len, "%.0f", (double)node_count(door_nodes[i].node));
 }
 
+bool interactview_door_address(uintptr_t *addr)
+{
+  if (!watched_door)
+    return false;
+  int i = nodes_door == watched_door ? live_node() : -1;
+  if (i < 0)
+    return false;
+  *addr = door_nodes[i].node + DOOR_NODE_TIMER;
+  return true;
+}
+
 bool interactview_own(uintptr_t actor, int part)
 {
   int c = choice_of(actor);

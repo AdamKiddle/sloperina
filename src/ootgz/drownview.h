@@ -26,6 +26,9 @@ enum { DW_DROWN, DW_FADE, DW_RESPAWN, DW_STATE };
 void drownview_watch(uintptr_t actor);
 uintptr_t drownview_watched(void);
 void drownview_text(int which, char *buf, int len);
+bool drownview_address(uintptr_t *addr, int *mw_type);
+bool drownview_lock_set(bool on);
+bool drownview_is_locked(void);
 
 /* each actor's own switch (debug > actors > browse, its options): its respawn point drawn; forgotten when it goes */
 bool drownview_own(uintptr_t actor);

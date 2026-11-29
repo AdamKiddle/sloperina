@@ -395,6 +395,7 @@ static char plain_char(char ch)
     case GFX_ICON_DOWN: return 'v';
     case GFX_ICON_ADD: return '+';
     case (char)GFX_ICON_LOCK: return 'L';
+    case (char)GFX_ICON_UNLOCK: return 'U';
     case GFX_ICON_LEFT: return '<';
     case GFX_ICON_RIGHT: return '>';
     case 0:

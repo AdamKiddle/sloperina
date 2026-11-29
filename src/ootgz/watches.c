@@ -3,13 +3,16 @@
 #include <float.h>
 
 #include "airwall.h"
+#include "cct.h"
 #include "gamedata.h"
 #include "gfx.h"
 #include "binds.h"
 #include "input.h"
 #include "interactview.h"
 #include "lang.h"
+#include "levitate.h"
 #include "link.h"
+#include "lock.h"
 #include "safety.h"
 #include "sys.h"
 #include "timeofday.h"
@@ -463,8 +466,6 @@ static bool js_height(float *out)
   return true;
 }
 
-bool js_height_lock; /* opt-in for this session; never enabled by loading settings */
-
 static const struct { uint32_t bit; const char *name; } button_names[] = {
   { BTN_A, "A" }, { BTN_B, "B" }, { BTN_X, "X" }, { BTN_Y, "Y" }, { BTN_L, "L" }, { BTN_R, "R" },
   { BTN_ZL, "ZL" }, { BTN_ZR, "ZR" }, { BTN_PLUS, "+" }, { BTN_MINUS, "-" }, { BTN_LSTICK, "L3" },
@@ -770,7 +771,7 @@ void watch_entry_display_label(const watch_entry_t *e, char *buf, int len)
   int n = (int)strlen(label);
   if (n > GFX_WATCH_LABEL_W - 1)
     n = GFX_WATCH_LABEL_W - 1;
-  if (e->id == W_JS_HEIGHT && js_height_lock)
+  if (watch_entry_is_locked(e))
     snprintf(buf, len, "%.*s%s%c", n, label, n < GFX_WATCH_LABEL_W - 1 ? " " : "", GFX_ICON_LOCK);
   else
     snprintf(buf, len, "%s", label);
@@ -833,6 +834,18 @@ void watch_entry_set_type(int index, int type)
   watch_entry_t *entry = &watch_list[index];
   if (entry->id == W_MEMORY) {
     entry->type = (uint8_t)((type % MW_NTYPES + MW_NTYPES) % MW_NTYPES); /* wraps both ways */
+    if (entry->locked) {
+      int size = memory_type_size[entry->type];
+      if (sys_mapped(entry->addr, (size_t)size, SYS_PERM_R | SYS_PERM_W)) {
+        uint64_t val = 0;
+        memcpy(&val, (const void *)entry->addr, (size_t)size);
+        entry->locked_size = (uint8_t)size;
+        entry->locked_value = val;
+      } else {
+        entry->locked = false;
+        entry->locked_size = 0;
+      }
+    }
     watch_version++;
   } else {
     watch_set_type((watch_t)entry->id, type);
@@ -842,13 +855,40 @@ void watch_entry_set_type(int index, int type)
 bool watch_entry_has_address(const watch_entry_t *entry)
 {
   switch (entry->id) {
-    case W_MEMORY: case W_X: case W_Y: case W_Z: case W_FACING: case W_Y_SPEED: case W_CAMERA_ANGLE:
-    case W_CAMERA_PITCH: case W_CAMERA_DIST: case W_FRAME: case W_MAP: case W_JS_HEIGHT:
-    case W_SAFETY: case W_SAFETY_FLAGS:
+    case W_MEMORY: case W_X: case W_Y: case W_Z: case W_FACING: case W_MOVE_ANGLE: case W_SPEED:
+    case W_Y_SPEED: case W_CAMERA_ANGLE: case W_CAMERA_PITCH: case W_CAMERA_DIST: case W_FRAME:
+    case W_MAP: case W_JS_HEIGHT: case W_SAFETY: case W_SAFETY_FLAGS: case W_TIME_OF_DAY:
+    case W_DOOR_CLOSE: case W_DROWN: case W_FADE_OUT: case W_RESPAWN: case W_DROWN_STATE:
       return true;
     default:
       return false;
   }
+}
+
+bool watch_entry_can_lock(const watch_entry_t *entry)
+{
+  switch (entry->id) {
+    case W_MEMORY: case W_X: case W_Y: case W_Z: case W_FACING: case W_Y_SPEED: case W_FRAME:
+    case W_JS_HEIGHT: case W_SAFETY: case W_SAFETY_FLAGS: case W_TIME_OF_DAY: case W_DOOR_CLOSE:
+    case W_DROWN: case W_FADE_OUT: case W_RESPAWN: case W_DROWN_STATE:
+      return true;
+    default:
+      return false;
+  }
+}
+
+static bool is_drown_watch(int id)
+{
+  return id == W_DROWN || id == W_FADE_OUT || id == W_RESPAWN || id == W_DROWN_STATE;
+}
+
+bool watch_entry_is_locked(const watch_entry_t *entry)
+{
+  if (entry->id == W_X || entry->id == W_Y || entry->id == W_Z)
+    return lock_is_set((lock_axis_t)(LOCK_X + (entry->id - W_X)));
+  if (is_drown_watch(entry->id))
+    return drownview_is_locked();
+  return entry->locked;
 }
 
 bool watch_entry_address(const watch_entry_t *entry, uintptr_t *addr, int *mw_type)
@@ -869,6 +909,10 @@ bool watch_entry_address(const watch_entry_t *entry, uintptr_t *addr, int *mw_ty
     case W_FACING: /* cos, then sin */
       base = link_actor();
       found = base ? base + LINK_FACING_COS : 0;
+      break;
+    case W_MOVE_ANGLE: case W_SPEED: /* velocity (vx, vy, vz) */
+      base = link_actor();
+      found = base ? base + LINK_VELOCITY : 0;
       break;
     case W_Y_SPEED:
       base = link_actor();
@@ -896,12 +940,101 @@ bool watch_entry_address(const watch_entry_t *entry, uintptr_t *addr, int *mw_ty
       type = entry->id == W_SAFETY ? MW_X32 : MW_X16;
       break;
     }
+    case W_TIME_OF_DAY:
+      tod_address(&found);
+      type = MW_X32;
+      break;
+    case W_DOOR_CLOSE:
+      interactview_door_address(&found);
+      break;
+    case W_DROWN: case W_FADE_OUT: case W_RESPAWN: case W_DROWN_STATE:
+      drownview_address(&found, &type);
+      break;
     default:
       return false;
   }
   *addr = found;
   *mw_type = type;
   return found != 0;
+}
+
+static uint64_t f32_bits(float f)
+{
+  uint32_t b;
+  memcpy(&b, &f, 4);
+  return b;
+}
+
+static float bits_f32(uint64_t b)
+{
+  uint32_t u = (uint32_t)b;
+  float f;
+  memcpy(&f, &u, 4);
+  return f;
+}
+
+bool watch_toggle_lock(int index)
+{
+  if (index < 0 || index >= watch_count)
+    return false;
+  watch_entry_t *entry = &watch_list[index];
+  if (!watch_entry_can_lock(entry))
+    return false;
+  if (entry->id == W_X || entry->id == W_Y || entry->id == W_Z) {
+    if (!lock_available())
+      return false;
+    lock_axis_t axis = (lock_axis_t)(LOCK_X + (entry->id - W_X));
+    lock_set(axis, !lock_is_set(axis));
+    return true;
+  }
+  if (is_drown_watch(entry->id))
+    return drownview_lock_set(!drownview_is_locked());
+  if (entry->locked) {
+    entry->locked = false;
+    entry->locked_size = 0;
+    return true;
+  }
+  if (entry->id == W_TIME_OF_DAY) {
+    uint32_t t;
+    if (!tod_get(&t))
+      return false;
+    entry->locked_size = 0;
+    entry->locked_value = t;
+    entry->locked = true;
+    return true;
+  }
+  if (entry->id == W_FACING) {
+    double fx, fz;
+    if (!link_facing(&fx, &fz))
+      return false;
+    entry->locked_size = 0;
+    entry->locked_value = f32_bits(atan2f((float)fx, (float)fz));
+    entry->locked = true;
+    return true;
+  }
+  if (entry->id == W_Y_SPEED) {
+    uintptr_t link = link_actor();
+    vec3f_t v;
+    if (!link || !cct_velocity(link, &v))
+      return false;
+    entry->locked_size = 0;
+    entry->locked_value = f32_bits(v.y);
+    entry->locked = true;
+    return true;
+  }
+  uintptr_t addr;
+  int mw_type;
+  if (!watch_entry_address(entry, &addr, &mw_type))
+    return false;
+  int size = mw_type >= 0 && mw_type < MW_NTYPES ? memory_type_size[mw_type] : 0;
+  if (!size || !sys_mapped(addr, (size_t)size, SYS_PERM_R | SYS_PERM_W))
+    return false;
+  uint64_t val = 0;
+  memcpy(&val, (const void *)addr, (size_t)size);
+  entry->locked_size = (uint8_t)size;
+  entry->locked_value = val;
+  entry->locked = true;
+  return true;
 }
 
 void watch_move(int index, int dir)
@@ -954,12 +1087,52 @@ static void command_input(void)
   }
 }
 
+static void apply_watch_locks(void)
+{
+  for (int i = 0; i < watch_count; i++) {
+    const watch_entry_t *e = &watch_list[i];
+    if (!e->locked)
+      continue;
+    if (e->id == W_TIME_OF_DAY) {
+      uint32_t now;
+      if (tod_get(&now) && now != (uint32_t)e->locked_value)
+        tod_set((uint32_t)e->locked_value);
+      continue;
+    }
+    if (e->id == W_FACING) {
+      double fx, fz;
+      if (link_facing(&fx, &fz)) {
+        double turn = (double)bits_f32(e->locked_value) - (double)atan2f((float)fx, (float)fz);
+        const double pi = 3.14159265358979;
+        if (turn > pi)
+          turn -= 2 * pi;
+        else if (turn < -pi)
+          turn += 2 * pi;
+        if (turn > 1e-4 || turn < -1e-4)
+          link_record_turn(turn);
+      }
+      continue;
+    }
+    if (e->id == W_Y_SPEED) {
+      uintptr_t link = link_actor();
+      if (link)
+        cct_set_vertical_velocity(link, bits_f32(e->locked_value));
+      continue;
+    }
+    if (!e->locked_size || e->locked_size > sizeof(e->locked_value))
+      continue;
+    uintptr_t addr;
+    int mw_type;
+    if (watch_entry_address(e, &addr, &mw_type) &&
+        sys_mapped(addr, (size_t)e->locked_size, SYS_PERM_R | SYS_PERM_W))
+      memcpy((void *)addr, &e->locked_value, (size_t)e->locked_size);
+  }
+}
+
 void watches_frame(bool menu_open)
 {
-  /* A frame-level freeze, not a patch of the game's threshold setter. Keep it independent
-   * of watch visibility. Invalid chains are skipped and retried on the next frame. */
-  if (js_height_lock)
-    js_height_reset();
+  /* Apply per-watch locks independent of watch visibility. */
+  apply_watch_locks();
   /* set each frame by the menu's move: what's moved is shown, and so is the other if it's on, to place one
    * by the other */
   bool moving_watches = watches_moving, moving_input = input_moving, placing = moving_watches || moving_input;

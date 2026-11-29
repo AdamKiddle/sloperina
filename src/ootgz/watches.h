@@ -34,6 +34,9 @@ typedef struct {
   uintptr_t addr;                     /* W_MEMORY */
   char label[WATCH_LABEL_MAX + 1];    /* the user's name for it (gz's keyboard), or "" */
   bool hidden;                        /* kept in the list but not shown on screen */
+  bool locked;                        /* held at locked_value each frame (session only, not saved) */
+  uint8_t locked_size;                /* bytes written each frame (1, 2, 4, or 8); 0 for special locks */
+  uint64_t locked_value;              /* little-endian bytes captured when locked (or tod seconds) */
 } watch_entry_t;
 #define WATCH_MAX 32
 extern watch_entry_t watch_list[WATCH_MAX];
@@ -53,6 +56,9 @@ void watch_entry_set_type(int index, int type);
 /* where the value is in memory, for the wrench (debug > memory): the built-in watches that read one
  * value (position, facing, y speed, camera, frame, map, JS Height, safety) and memory watches */
 bool watch_entry_has_address(const watch_entry_t *e);
+bool watch_entry_can_lock(const watch_entry_t *e);
+bool watch_entry_is_locked(const watch_entry_t *e);
+bool watch_toggle_lock(int index);
 /* JS Height's f32: [[link_actor() + 0x270] + 0x358] + 0x18E8 (false while a pointer is missing) */
 bool js_height_address(uintptr_t *addr);
 bool watch_entry_address(const watch_entry_t *e, uintptr_t *addr, int *mw_type);
@@ -78,10 +84,8 @@ extern int input_size;             /* 0 small, 1 medium, 2 large: 50, 75, 100% o
 extern const char *const watches_corner_names[];
 
 void watch_text(watch_t w, char *buf, int len);
-/* Optional gameplay control: off at startup, not saved. Re-resolves the current player.
- * Reset writes FLT_MAX once; lock repeats it each frame, even with the HUD hidden. */
-extern bool js_height_lock;
-bool js_height_reset(void); /* false if the current threshold is not readable/writable */
+/* Reset writes FLT_MAX once; false if the current threshold is not readable/writable. */
+bool js_height_reset(void);
 void timer_toggle(void);
 void timer_reset(void);
 void lag_reset(void);

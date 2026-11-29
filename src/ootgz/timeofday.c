@@ -35,6 +35,16 @@ static uintptr_t world_manager(void)
   return wm && sys_mapped(wm + WM_CLOCK, 8, SYS_PERM_R) ? wm : 0;
 }
 
+bool tod_address(uintptr_t *addr)
+{
+  uintptr_t wm = world_manager();
+  uintptr_t clock = wm ? sys_ptr(wm + WM_CLOCK) : 0;
+  if (!clock || !sys_mapped(clock, 8, SYS_PERM_R))
+    return false;
+  *addr = clock;
+  return true;
+}
+
 bool tod_get(uint32_t *seconds)
 {
   uintptr_t wm = world_manager();
