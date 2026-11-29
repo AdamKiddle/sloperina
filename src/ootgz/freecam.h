@@ -18,5 +18,7 @@ void freecam_steer_end(void);
 bool freecam_steering(void);
 /* R3 in the free camera, the explorer or the actor placer: their own drawing hidden (controls bar, beam, panel) */
 extern bool freecam_ui_hidden;
+/* where the camera is (its eye, as its panel shows); false while it's off */
+bool freecam_eye(float out[3]);
 
 #endif

@@ -60,6 +60,10 @@ struct menu_item {
   const char *edit_hint;
   bool edit_alone;                                   /* while editing, the menu shows only its hint */
   bool plain;                                        /* MI_TEXT drawn in the normal colour (not dim) */
+  uint8_t squeeze_from;                              /* the game's style: with grid, the line's cells from this
+                                                        one on drawn narrower (columns of the game's type, which
+                                                        is narrower than gz's cells), the same in every row that
+                                                        has it so their columns line up; 0: none */
   bool grid;                                         /* the game's style keeps its line on gz's grid, a
                                                         character a cell: its columns line up with the rows
                                                         around it, and its cursor doesn't move the text */

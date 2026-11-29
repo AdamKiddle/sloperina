@@ -908,6 +908,8 @@ static void draw_item(menu_t *menu, int index, int y)
   menu_item_line(item, line, sizeof(line));
   bool selected = index == menu->selected;
   int col = ITEM_COL + item->indent * MENU_INDENT + label_pad(menu, index);
+  if (item->squeeze_from)
+    gfx_row_squeeze(y, col + item->squeeze_from);
   int cursor_start = 0;
   int cursor_len = 0;
   if (selected && item->cursor && item->cursor(item, line, &cursor_start, &cursor_len)) {

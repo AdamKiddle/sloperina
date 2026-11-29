@@ -85,6 +85,12 @@ void gfx_row(int row, int kind)
     menu_panel.kind[row] = (uint8_t)kind;
 }
 
+void gfx_row_squeeze(int row, int col)
+{
+  if (row >= 0 && row < GFX_ROWS && col > 0 && col < 256)
+    menu_panel.squeeze_from[row] = (uint8_t)col;
+}
+
 void gfx_row_value(int row, const char *shown, const char *widest)
 {
   if (row < 0 || row >= GFX_ROWS)

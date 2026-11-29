@@ -34,6 +34,8 @@
 #include "sys.h"
 #include "z64hd.h"
 
+#include <string.h>
+
 #define ACTOR_COMPONENTS 0x270
 #define COMPONENTS_HIT 0x2B8
 #define COMPONENTS_AI 0x3D8
@@ -256,10 +258,13 @@ static void weapon_frame(unsigned i)
   w->last_active = active;
 }
 
+static void hook_track_frame(void);
+
 void hsstore_frame(void)
 {
   for (unsigned i = 0; i < N_WEAPONS; i++)
     weapon_frame(i);
+  hook_track_frame();
 }
 
 /* --- the visualiser -------------------------------------------------------------------------------------------- */
@@ -380,4 +385,65 @@ int hsstore_lines(float ends[][2][3], uint8_t colours[], int max)
       }
     }
   return out.n;
+}
+
+/* --- where the hook got to (debug > mark coordinates) ------------------------------------------------------------ */
+
+static float hook_far[3], hook_far_dist;
+static bool have_hook_far, hook_shot_on;
+
+/* the hook out now, if there is one near Link */
+static bool hook_out_pos(float out[3])
+{
+  vec3f_t link;
+  if (!link_drawn_pos(&link))
+    return false;
+  uintptr_t hooks[MAX_HOOKS];
+  int n = actors_named(HOOK_NAME, hooks, MAX_HOOKS);
+  for (int i = 0; i < n; i++) {
+    uint32_t state = *(const volatile uint32_t *)(hooks[i] + HOOK_STATE);
+    if (state < HOOK_OUT_FIRST || state > HOOK_OUT_LAST)
+      continue;
+    copy3(hooks[i] + ACTOR_POSITION, out);
+    if (near_link(out, &link))
+      return true;
+  }
+  return false;
+}
+
+/* each frame (hsstore_frame): while a shot runs, the hook's furthest point from where the shot started */
+static void hook_track_frame(void)
+{
+  bool active = false;
+  uintptr_t rec = 0;
+  for (unsigned i = 0; i < N_WEAPONS && !active; i++) {
+    rec = weapon_record(weapons[i].key);
+    active = rec && u8_at(rec + REC_ACTIVE);
+  }
+  if (!active) {
+    hook_shot_on = false;
+    return;
+  }
+  float p[3], start[3];
+  if (!hook_out_pos(p))
+    return;
+  copy3(rec + REC_START, start);
+  float dx = p[0] - start[0], dy = p[1] - start[1], dz = p[2] - start[2];
+  float d = dx * dx + dy * dy + dz * dz;
+  if (!hook_shot_on || d >= hook_far_dist) { /* a new shot starts again from its first point */
+    memcpy(hook_far, p, sizeof(hook_far));
+    hook_far_dist = d;
+    have_hook_far = true;
+  }
+  hook_shot_on = true;
+}
+
+bool hsstore_hook_pos(float out[3])
+{
+  if (hook_out_pos(out))
+    return true;
+  if (!have_hook_far)
+    return false;
+  memcpy(out, hook_far, sizeof(hook_far));
+  return true;
 }

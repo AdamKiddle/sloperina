@@ -164,6 +164,7 @@ typedef struct {
   uint8_t  attach;                    /* input display: GFX_ATTACH_*, joined to the watches box */
   uint8_t  scale_pct;                 /* drawn at this % of the menu's size (0: the same) */
   uint8_t  kind[GFX_ROWS];            /* the menu: what each row is (gfx_row_kind_t, GFX_ROW_OPENS) */
+  uint8_t  squeeze_from[GFX_ROWS];    /* the game's style: a grid row's cells narrower from this one on (0: none) */
   char     hint[GFX_HINT_LEN];        /* the menu: its hint as one text, which the game's style wraps itself */
   uint8_t  scroll_row, scroll_rows;   /* the menu: the rows its list is in (0 rows: no list) ... */
   uint16_t scroll_items, scroll_top;  /* ... how many items scroll there, and the first one shown */
@@ -191,6 +192,7 @@ void gfx_text(int col, int row, gfx_style_t style, const char *s);
 int gfx_position(int col, int row, const char *heading, const float pos[3]);
 void gfx_row(int row, int kind); /* what the row is (gfx_row_kind_t, | GFX_ROW_OPENS) */
 void gfx_row_value(int row, const char *shown, const char *widest); /* gfx_panel_t.value_shown, value_widest */
+void gfx_row_squeeze(int row, int col); /* gfx_panel_t.squeeze_from: columns of text set closer (menu_item_t's) */
 void gfx_hint(const char *s);    /* the hint shown in the hint's rows, unwrapped */
 /* the list: `items` items in the rows from `row` on, `rows` of them shown from item `top` (all of them: it fits) */
 void gfx_scroll(int row, int rows, int items, int top);

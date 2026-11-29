@@ -37,6 +37,7 @@
 #include "interactview.h"
 #include "hsstore.h"
 #include "lank.h"
+#include "markers.h"
 #include "remote.h"
 #include "eventskip.h"
 #include "link.h"
@@ -2207,9 +2208,18 @@ static void tools_press(menu_item_t *it, int part)
 
 /* --- watches: the menu ----------------------------------------------------------------------------- */
 
+bool freecam_show_watches;
+static bool get_freecam_watches(menu_item_t *it) { return freecam_show_watches; }
+static void set_freecam_watches(menu_item_t *it, bool on) { freecam_show_watches = on; }
+
 static void add_watches_box_items(void)
 {
   menu_add_check(&m_watches, "show on screen", get_shown, set_shown, 0);
+  menu_item_t *freecam = menu_add_check(&m_watches, "show in free camera", get_freecam_watches, set_freecam_watches, 0);
+  if (freecam) {
+    freecam->hint = "keep the watches on screen while the free camera is on";
+    freecam->log_label = "watches in free camera:";
+  }
   menu_add_heading(&m_watches, "watches box");
   menu_add_option(&m_watches, "position", GFX_NPLACES, watches_corner_names, get_corner, set_corner, 0);
   menu_item_t *move = menu_add_action(&m_watches, "move watches position", act_move_panel, MOVE_WATCHES);
@@ -2299,10 +2309,13 @@ static void fill_watches(void)
   watches_built = watch_version;
 }
 
+static void markers_sync(void);
+
 void watches_sync(void)
 {
   if (watches_built != watch_version)
     fill_watches();
+  markers_sync();
 }
 
 static void build_watches(void)
@@ -4696,17 +4709,364 @@ static menu_t m_log; /* (defined with the log's code below) debug > log */
 static bool get_freecam(menu_item_t *it) { return freecam_on; }
 static void set_freecam(menu_item_t *it, bool on) { freecam_set(on); }
 
+/* --- debug > mark coordinates ---------------------------------------------------------------------------- */
+
+/* The three ways to mark, the beam's checkbox, then a row for each marker in gz's buttons: the red cross (delete,
+ * L twice), the checkbox (shown or not), the name (rename it with the keyboard), then where it is (L: the marker's own
+ * menu, m_marker_edit: its x, y, z moved by a step, and go to) and the map it was marked in. Rebuilt whenever the list changes (markers_sync, with the watches'). */
+static menu_t m_markers;
+static uint32_t markers_built = ~0u;
+static int marker_delete_armed = -1; /* the row whose cross was pressed once */
+enum { MPART_REMOVE, MPART_SHOW, MPART_NAME, MPART_EDIT, MPARTS };
+#define MCOL_SHOW 2
+#define MCOL_NAME 5
+/* The columns after the cross: name, x, y, z, map, each as wide as its longest entry (or its heading), left-aligned
+ * so a value starts under its heading (the game's type sets each word of a grid row at its cell, narrower than the
+ * cell: right-aligning by cells left the ends ragged). The rows' cells are drawn narrower from the name on
+ * (squeeze_from), nearer the type's own width. One space between the numbers (nativeui keeps two numbers on their
+ * own cells); two after the name and before the map, where one space would set the words either side as one
+ * phrase, off the grid. */
+#define MNAME_MAX 12
+#define MGAP_NUM 1
+#define MGAP_TEXT 2
+#define MLINE_W (GFX_COLS - 2 * MENU_INDENT) /* what the list's indent leaves of the menu's line */
+
+typedef struct { int name, coord[3], map, at[5]; } marker_cols_t; /* widths; at: where name, x, y, z, map start */
+
+static void marker_columns(marker_cols_t *c)
+{
+  c->name = (int)strlen(T("name"));
+  for (int k = 0; k < 3; k++)
+    c->coord[k] = 1; /* "x" */
+  for (int i = 0; i < marker_count; i++) {
+    const char *name = marker_delete_armed == i ? T("delete?") : markers[i].name;
+    c->name = clamp_int((int)strlen(name), c->name, MNAME_MAX);
+    for (int k = 0; k < 3; k++) {
+      char v[24];
+      int n = snprintf(v, sizeof(v), "%.2f", (double)markers[i].pos[k]);
+      if (n > c->coord[k])
+        c->coord[k] = n;
+    }
+  }
+  c->at[0] = MCOL_NAME;
+  c->at[1] = c->at[0] + c->name + MGAP_TEXT;
+  c->at[2] = c->at[1] + c->coord[0] + MGAP_NUM;
+  c->at[3] = c->at[2] + c->coord[1] + MGAP_NUM;
+  c->at[4] = c->at[3] + c->coord[2] + MGAP_TEXT;
+  c->map = clamp_int(MLINE_W - c->at[4], 1, MARKER_MAP_MAX);
+}
+
+/* text written at a column of a line of spaces, cut to `width` */
+static void put_col(char *line, int line_len, int at, int width, const char *text)
+{
+  for (int i = 0; i < width && text[i] && at + i < line_len; i++)
+    line[at + i] = text[i];
+}
+
+/* a line of the list: the heading (i -1) or marker i, after the cross and its space (the row's icon) */
+static void marker_line(int i, char *buf, int len)
+{
+  marker_cols_t c;
+  marker_columns(&c);
+  char line[GFX_COLS + 1];
+  int n = c.at[4] + c.map - 2; /* the line starts after the cross's two cells */
+  if (n > GFX_COLS)
+    n = GFX_COLS;
+  memset(line, ' ', (size_t)n);
+  line[n] = 0;
+  char v[3][24];
+  const char *name, *map;
+  if (i < 0) {
+    name = T("name"), map = T("map");
+    for (int k = 0; k < 3; k++)
+      snprintf(v[k], sizeof(v[k]), "%c", "xyz"[k]);
+  } else {
+    const marker_t *m = &markers[i];
+    line[0] = m->shown ? GFX_CHECK_ON : GFX_CHECK_OFF, line[1] = GFX_WIDE_REST;
+    name = marker_delete_armed == i ? T("delete?") : m->name;
+    map = m->map[0] ? m->map : "?";
+    for (int k = 0; k < 3; k++)
+      snprintf(v[k], sizeof(v[k]), "%.2f", (double)m->pos[k]);
+  }
+  put_col(line, n, c.at[0] - 2, c.name, name);
+  for (int k = 0; k < 3; k++)
+    put_col(line, n, c.at[1 + k] - 2, c.coord[k], v[k]);
+  put_col(line, n, c.at[4] - 2, c.map, map);
+  while (n > 0 && line[n - 1] == ' ')
+    line[--n] = 0;
+  /* the heading has no cross: its two cells first, to line up */
+  snprintf(buf, len, "%s%s", i < 0 ? "  " : "", line);
+}
+
+static void act_mark(menu_item_t *it) { markers_mark((int)it->data); }
+static bool get_markers_shown(menu_item_t *it) { return markers_shown; }
+static void set_markers_shown(menu_item_t *it, bool on) { markers_shown = on; }
+static bool get_markers_beam(menu_item_t *it) { return markers_beam; }
+static void set_markers_beam(menu_item_t *it, bool on) { markers_beam = on; }
+static void act_markers_reload(menu_item_t *it) { markers_reload(); }
+static void text_no_markers(menu_item_t *it, char *buf, int len) { snprintf(buf, len, "%s", T("none yet")); }
+
+static void marker_row(menu_item_t *it, char *buf, int len)
+{
+  if ((int)it->data >= marker_count)
+    snprintf(buf, len, "-");
+  else
+    marker_line((int)it->data, buf, len);
+}
+
+/* the list's column headings, over the rows' own columns */
+static void text_marker_columns(menu_item_t *it, char *buf, int len) { marker_line(-1, buf, len); }
+
+static bool marker_cursor(menu_item_t *it, const char *line, int *start, int *len)
+{
+  marker_cols_t c;
+  marker_columns(&c);
+  switch (it->part) {
+    case MPART_REMOVE:
+      *start = 0, *len = 1;
+      return true;
+    case MPART_SHOW:
+      *start = MCOL_SHOW, *len = 2;
+      return true;
+    case MPART_EDIT: /* the three coordinates */
+      *start = c.at[1], *len = c.at[3] + c.coord[2] - c.at[1];
+      return true;
+    default: {
+      int i = (int)it->data;
+      int n = i < marker_count ? (int)strlen(markers[i].name) : 1;
+      *start = MCOL_NAME, *len = clamp_int(n, 1, c.name);
+      return true;
+    }
+  }
+}
+
+static void marker_renamed(const char *text, intptr_t index)
+{
+  if (index >= marker_count || !text[0])
+    return;
+  gfx_logf("renamed marker %s to %s", markers[index].name, text);
+  markers_rename((int)index, text);
+}
+
+/* a marker's own menu (L on its coordinates): x, y, z moved by the step as link > position moves Link (L held: ten
+ * steps; from where it is, so it isn't put on a grid), the step, and go to. Its number is the coordinate in steps;
+ * the value shown, metres. */
+static menu_t m_marker_edit;
+static int marker_editing;            /* the marker it's for */
+static int marker_step = 2;           /* step_names / step_sizes (link > position's): 1 m at first */
+static char marker_edit_title[MARKER_NAME_MAX + 1];
+
+static int get_marker_step(menu_item_t *it) { return marker_step; }
+static void set_marker_step(menu_item_t *it, int step) { marker_step = step; }
+
+static int32_t get_marker_axis(menu_item_t *it)
+{
+  if (marker_editing >= marker_count)
+    return NUM_UNKNOWN;
+  double steps = markers[marker_editing].pos[it->data] / step_sizes[marker_step];
+  if (steps > 1e9 || steps < -1e9)
+    return NUM_UNKNOWN;
+  return (int32_t)(steps < 0 ? steps - 0.5 : steps + 0.5);
+}
+
+static void set_marker_axis(menu_item_t *it, int32_t steps)
+{
+  int32_t now = get_marker_axis(it);
+  if (now == NUM_UNKNOWN)
+    return;
+  double delta = (double)(steps - now) * step_sizes[marker_step];
+  float value = (float)(markers[marker_editing].pos[it->data] + delta);
+  markers_set_axis(marker_editing, (int)it->data, value);
+  log_printf("markers: %s %c %+.2f to %.2f", markers[marker_editing].name, "xyz"[it->data], delta, (double)value);
+}
+
+static void text_marker_axis(menu_item_t *it, char *buf, int len)
+{
+  if (marker_editing < marker_count)
+    snprintf(buf, len, "%.2f", (double)markers[marker_editing].pos[it->data]);
+  else
+    snprintf(buf, len, "-");
+}
+
+static void text_marker_map(menu_item_t *it, char *buf, int len)
+{
+  const char *map = marker_editing < marker_count ? markers[marker_editing].map : "";
+  snprintf(buf, len, "%s %s", T("marked in"), map[0] ? map : "?");
+}
+
+static void act_marker_goto(menu_item_t *it)
+{
+  if (marker_editing < marker_count && markers_goto(marker_editing))
+    menu_close(); /* so the move can be watched */
+}
+
+static void build_marker_edit(void)
+{
+  menu_init(&m_marker_edit, marker_edit_title, 8);
+  m_marker_edit.parent = &m_markers; /* opened from a row's coordinates */
+  static const char *const axis_labels[3] = { "x", "y", "z" };
+  static const char *const axis_hints[3] = { "d-left/right: move the marker along x by the step (L held: ten steps)",
+                                             "d-left/right: move the marker up or down by the step (L held: ten steps)",
+                                             "d-left/right: move the marker along z by the step (L held: ten steps)" };
+  for (int axis = 0; axis < 3; axis++) {
+    menu_item_t *edit = menu_add_number(&m_marker_edit, axis_labels[axis], get_marker_axis, set_marker_axis, 0, 0,
+                                        axis);
+    if (edit) {
+      edit->num_min = INT32_MIN + 1;
+      edit->text = text_marker_axis;
+      edit->hint = axis_hints[axis];
+      edit->log_label = ""; /* set_marker_axis logs it */
+    }
+  }
+  menu_item_t *step = menu_add_option(&m_marker_edit, "step (m)", 4, step_names, get_marker_step, set_marker_step, 0);
+  if (step)
+    step->hint = "how far each press of x, y or z moves the marker";
+  menu_item_t *go = menu_add_action(&m_marker_edit, "go to", act_marker_goto, 0);
+  if (go)
+    go->hint = "L: take Link to the marker, in this map (as load position moves him)";
+  menu_add_return(&m_marker_edit);
+  menu_add_text(&m_marker_edit, text_marker_map, 0);
+  m_marker_edit.footer = 1;
+}
+
+static void marker_edit_open(int index)
+{
+  marker_editing = index;
+  snprintf(marker_edit_title, sizeof(marker_edit_title), "%s", markers[index].name);
+  m_marker_edit.selected = 0;
+  menu_goto(&m_marker_edit);
+}
+
+static void marker_press(menu_item_t *it, int part)
+{
+  int i = (int)it->data;
+  if (i >= marker_count)
+    return;
+  if (part != MPART_REMOVE)
+    marker_delete_armed = -1;
+  switch (part) {
+    case MPART_REMOVE:
+      if (marker_delete_armed != i) {
+        marker_delete_armed = i;
+        return;
+      }
+      marker_delete_armed = -1;
+      gfx_logf("deleted marker %s", markers[i].name);
+      markers_remove(i);
+      break;
+    case MPART_SHOW:
+      markers_set_shown(i, !markers[i].shown);
+      gfx_logf("marker %s %s", markers[i].name, markers[i].shown ? "shown" : "hidden");
+      break;
+    case MPART_EDIT:
+      marker_edit_open(i);
+      break;
+    default:
+      osk_open("marker name", markers[i].name, MARKER_NAME_MAX, marker_renamed, i);
+      break;
+  }
+}
+
+static const char *const marker_part_hints[MPARTS] = {
+  "L: delete the marker (L again to be sure)",
+  "L: show or hide it",
+  "L: rename it",
+  "L: edit its x, y, z, or take Link to it",
+};
+
+static void fill_markers(void)
+{
+  int selected = m_markers.n_items ? m_markers.selected : 0;
+  int part = m_markers.n_items ? m_markers.items[selected].part : 0;
+  menu_reset(&m_markers);
+  menu_add_heading(&m_markers, "mark");
+  menu_item_t *hook = menu_add_action(&m_markers, "hookshot hook", act_mark, MARK_HOOK);
+  if (hook)
+    hook->hint = "L: mark the hook out now, or where it got to on the last shot";
+  menu_item_t *cam = menu_add_action(&m_markers, "free camera", act_mark, MARK_FREECAM);
+  if (cam)
+    cam->hint = "L: mark where the free camera is (debug > free camera)";
+  menu_item_t *browser = menu_add_action(&m_markers, "actor browser", act_mark, MARK_BROWSER);
+  if (browser)
+    browser->hint = "L: mark the actor the browser's beam is on, or the spot it looks at";
+  menu_end_group(&m_markers);
+  menu_item_t *shown = menu_add_check(&m_markers, "show markers", get_markers_shown, set_markers_shown, 0);
+  if (shown) {
+    shown->hint = "draw the markers ticked below; off: none of them (each keeps its own tick)";
+    shown->log_label = "markers:";
+  }
+  menu_item_t *beam = menu_add_check(&m_markers, "show beam", get_markers_beam, set_markers_beam, 0);
+  if (beam) {
+    beam->hint = "a magenta beam up from each marker's ring, to find it from afar";
+    beam->log_label = "marker beams:";
+    beam->indent = 2; /* under show markers */
+  }
+  menu_add_heading(&m_markers, "markers");
+  if (marker_count) {
+    menu_item_t *columns = menu_add_text(&m_markers, text_marker_columns, 0);
+    if (columns) {
+      columns->grid = true;
+      columns->squeeze_from = MCOL_NAME;
+    }
+  }
+  for (int i = 0; i < marker_count; i++) {
+    menu_item_t *row = menu_add_action(&m_markers, "", 0, i);
+    if (!row)
+      continue;
+    row->text = marker_row;
+    row->grid = true;
+    row->squeeze_from = MCOL_NAME;
+    row->icon = GFX_ICON_REMOVE;
+    row->cursor = marker_cursor;
+    row->press = marker_press;
+    row->n_parts = MPARTS;
+    row->part_hints = marker_part_hints;
+  }
+  if (!marker_count)
+    menu_add_text(&m_markers, text_no_markers, 0);
+  menu_end_group(&m_markers);
+  menu_item_t *reload = menu_add_action(&m_markers, "read the markers file again", act_markers_reload, 0);
+  if (reload)
+    reload->hint = "L: sd:/sloperinaGZ/markers.txt, after editing it by hand (its lines: shown, x, y, z, map, name)";
+  menu_add_return(&m_markers);
+  m_markers.selected = selected;
+  menu_refresh(&m_markers);
+  menu_item_t *now = &m_markers.items[m_markers.selected];
+  if (now->n_parts > 1)
+    now->part = part < now->n_parts ? part : now->n_parts - 1;
+  markers_built = markers_version;
+}
+
+static void markers_sync(void)
+{
+  if (markers_built != markers_version)
+    fill_markers();
+  if (menu_current != &m_markers)
+    marker_delete_armed = -1;
+}
+
+static void build_markers(void)
+{
+  menu_init(&m_markers, "mark coordinates", MARKER_MAX + 14);
+  fill_markers();
+  build_marker_edit();
+}
+
 static void build_debug(void)
 {
   build_pause_research();
   build_flaglog();
-  menu_init(&m_debug, "debug", 11);
+  menu_init(&m_debug, "debug", 12);
   menu_item_t *freecam = menu_add_check(&m_debug, "free camera", get_freecam, set_freecam, 0);
   if (freecam) /* no hint: its controls are in its own bar while it's on */
     freecam->log_label = "free camera:";
   menu_item_t *actors = menu_add_submenu(&m_debug, "actors", actorsmenu_build());
   if (actors)
     actors->hint = "browse the actors loaded in the scene (go to or kill one), or spawn any actor";
+  build_markers();
+  menu_item_t *mark = menu_add_submenu(&m_debug, "mark coordinates", &m_markers);
+  if (mark)
+    mark->hint = "magenta markers at the hookshot's hook, the free camera or the actor browser, kept on the SD card";
   menu_add_submenu(&m_debug, "tests", &m_tests);
   menu_add_submenu(&m_debug, "heap", &m_heap);
   menu_add_submenu(&m_debug, "memory", &memview_menu);

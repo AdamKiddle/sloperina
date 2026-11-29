@@ -54,6 +54,7 @@ bool voidmap_shown, voidmap_ground, voidmap_deadly = true, voidmap_ring = true, 
 bool hsstore_shown;
 bool remote_enabled;
 bool placer_take_link, tools_show_watches, tools_show_input; /* settings.c: the explorer's and the tools' settings */
+bool freecam_show_watches, markers_beam, markers_shown; /* settings.c: watches in the free camera, the markers */
 bool tod_get(uint32_t *seconds) { (void)seconds; return false; } /* no game clock here */
 static char archive_folder[SAVE_FOLDER_LEN];
 const char *savebackup_archive_folder(void) { return archive_folder; }

@@ -1094,6 +1094,7 @@ typedef struct {
   int opens_at;       /* an item that opens a menu: its " >" cell, or -1 */
   int crumb_end;      /* title rows: the path up to this cell of the last one, then the menu's name */
   bool grid;          /* a character a cell (GFX_ROW_GRID) */
+  int squeeze_from;   /* a grid row's cells from this one on SQUEEZE as wide (gfx_panel_t.squeeze_from; 0: none) */
   float value_right;  /* the menu's value column ends here (0: at `right`) */
   int first_text, last_text, first_sel, last_sel; /* row_setup's: the cells with text, the selected ones */
   int last_title_row;
@@ -1102,9 +1103,28 @@ typedef struct {
 #define LIST_COL 2                    /* menu.c's ITEM_COL: the items' first cell */
 #define ITEM_INDENT_COL (LIST_COL + 2) /* ... and an indented one's (menu.h's MENU_INDENT, 2) */
 #define INDENT_EM 0.5f                 /* an indented item's start from its heading's, in its em */
+/* a number as text: digits with a sign or a decimal point ("-12.50"), at least one digit */
+static bool is_number_word(const char *w, int n)
+{
+  bool digit = false;
+  for (int i = 0; i < n; i++) {
+    unsigned char q = (unsigned char)w[i];
+    if (q >= '0' && q <= '9')
+      digit = true;
+    else if (q != '.' && q != '-' && q != '+')
+      return false;
+  }
+  return digit;
+}
+
+#define SQUEEZE 0.7f /* a squeezed cell's width: the game's type is about 0.6 of gz's cell a character */
+
 static float col_x(const mrow_t *r, int col)
 {
-  return (float)cell_x(col, r->scale) + (col >= r->indent_from ? r->indent_shift : 0) +
+  float squeeze = 0;
+  if (r->squeeze_from > 0 && col > r->squeeze_from)
+    squeeze = (float)(cell_x(col, r->scale) - cell_x(r->squeeze_from, r->scale)) * (1 - SQUEEZE);
+  return (float)cell_x(col, r->scale) - squeeze + (col >= r->indent_from ? r->indent_shift : 0) +
          (col >= r->box_from ? r->box_shift : 0) + (col >= r->switch_from ? r->switch_shift : 0);
 }
 
@@ -1512,7 +1532,9 @@ static float menu_cells(const mrow_t *r, int from, bool draw)
             nhex &= (q >= '0' && q <= '9') || (q >= 'a' && q <= 'f') || (q >= 'A' && q <= 'F') || q == 'x';
             nmixed |= style_of(panel, r->row, nwe) != style;
           }
-          if (nhex || nmixed || (pe - c == 1 && nwe - next == 1))
+          /* two numbers ("70.57 95.71": a marker's x, y, z) stay on their own cells, as columns */
+          if (nhex || nmixed || (pe - c == 1 && nwe - next == 1) ||
+              (is_number_word(ch + c, pe - c) && is_number_word(ch + next, nwe - next)))
             break;
           px += space_w;
           c = next;
@@ -1576,6 +1598,7 @@ static bool row_setup(mrow_t *r)
   r->indent_shift = 0;
   r->box_from = r->cols;
   r->box_shift = 0;
+  r->squeeze_from = r->grid ? panel->squeeze_from[r->row] : 0;
   if ((panel->kind[r->row] & GFX_ROW_INDENT) && !r->grid) {
     int levels = panel->kind[r->row] & GFX_ROW_INDENT2 ? 2 : 1; /* GFX_ROW_INDENT2: under an item, a level more */
     int from = LIST_COL + (ITEM_INDENT_COL - LIST_COL) * levels;

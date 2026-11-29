@@ -15,6 +15,9 @@
  *   explorer_take_link=0|1 (explorer: going to a dungeon room takes Link into it, which wakes it; on by default)
  *   watches_while_exploring=0|1, input_display_while_exploring=0|1 (kept on screen in the explorer, browsing actors,
  *   placing and the free camera; off by default)
+ *   watches_in_free_camera=0|1 (watches > show in free camera: kept on screen in the free camera alone; off by default)
+ *   markers_shown=0|1 (debug > mark coordinates > show markers: any drawn at all; on by default)
+ *   marker_beams=0|1 (debug > mark coordinates > show beam; on by default; the markers are in markers.txt, markers.h)
  *   save_backups=0|1 (copy the game's save folder to the SD card after every save, savebackup.h)
  *   save_backup_location=0|1 (the save's location after the date in their folder names)
  *   save_backup_kinds=0|1|2 (autosaves, hard saves, both)
@@ -50,6 +53,7 @@
 #include "hitview.h"
 #include "interactview.h"
 #include "hsstore.h"
+#include "markers.h"
 #include "flaglog.h"
 #include "remote.h"
 #include "savebackup.h"
@@ -150,6 +154,9 @@ typedef struct {
   int32_t hide_world_over_item_wheel;
   int32_t explorer_take_link;
   int32_t tools_watches, tools_input;
+  int32_t freecam_watches;
+  int32_t marker_beams;
+  int32_t markers_shown;
   int32_t save_backups;
   int32_t save_backup_location;
   int32_t save_backup_kinds;
@@ -256,6 +263,9 @@ static snapshot_t take_snapshot(void)
   s.hide_world_over_item_wheel = hide_world_over_item_wheel;
   s.explorer_take_link = placer_take_link;
   s.tools_watches = tools_show_watches;
+  s.freecam_watches = freecam_show_watches;
+  s.marker_beams = markers_beam;
+  s.markers_shown = markers_shown;
   s.tools_input = tools_show_input;
   s.save_backups = save_backup_enabled;
   s.save_backup_location = save_backup_location;
@@ -353,6 +363,9 @@ static void apply_snapshot(const snapshot_t *s)
   hide_world_over_item_wheel = s->hide_world_over_item_wheel != 0;
   placer_take_link = s->explorer_take_link != 0;
   tools_show_watches = s->tools_watches != 0;
+  freecam_show_watches = s->freecam_watches != 0;
+  markers_beam = s->marker_beams != 0;
+  markers_shown = s->markers_shown != 0;
   tools_show_input = s->tools_input != 0;
   save_backup_enabled = s->save_backups != 0;
   save_backup_location = s->save_backup_location != 0;
@@ -502,6 +515,9 @@ static const struct { const char *key; size_t field_offset; } int_keys[] = {
   INT_KEY("explorer_take_link", explorer_take_link),
   INT_KEY("watches_while_exploring", tools_watches),
   INT_KEY("input_display_while_exploring", tools_input),
+  INT_KEY("watches_in_free_camera", freecam_watches),
+  INT_KEY("marker_beams", marker_beams),
+  INT_KEY("markers_shown", markers_shown),
   INT_KEY("save_backups", save_backups),
   INT_KEY("save_backup_location", save_backup_location),
   INT_KEY("save_backup_kinds", save_backup_kinds),
@@ -769,9 +785,11 @@ static void save_settings_file(const snapshot_t *s)
   if (n < (int)sizeof(buf))
     n += snprintf(buf + n, sizeof(buf) - n,
                   "save_backup_hard_numbered=%d\nremote_control=%d\nhide_world_over_item_wheel=%d\nexplorer_take_link=%d\n"
-                  "watches_while_exploring=%d\ninput_display_while_exploring=%d\n",
+                  "watches_while_exploring=%d\ninput_display_while_exploring=%d\nwatches_in_free_camera=%d\n"
+                  "marker_beams=%d\nmarkers_shown=%d\n",
                   (int)s->save_backup_numbered, (int)s->remote_control, (int)s->hide_world_over_item_wheel,
-                  (int)s->explorer_take_link, (int)s->tools_watches, (int)s->tools_input);
+                  (int)s->explorer_take_link, (int)s->tools_watches, (int)s->tools_input, (int)s->freecam_watches,
+                  (int)s->marker_beams, (int)s->markers_shown);
   for (int c = 0; c < CMD_COUNT && n < (int)sizeof(buf); c++) {
     char name[48];
     bind_name(s->binds[c], name, sizeof(name));

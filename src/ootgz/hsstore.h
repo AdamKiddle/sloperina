@@ -21,6 +21,9 @@ void hsstore_frame(void);
  * world lines (from, to) with a colour (airwall.h AW_HOOK*); how many. A hook out (state 4 or 5): a gold box; a hook
  * put away: a grey cross where it was left; the record's start (+0xA0) to aimed spot (+0xAC): red. */
 #define HSSTORE_MAX_LINES 96
+/* game thread: where the hook is (debug > mark coordinates): a hook out now, else the furthest from Link's start
+ * the hook got on the last shot (where it hooked, or turned back); false before any shot this session */
+bool hsstore_hook_pos(float out[3]);
 int hsstore_lines(float ends[][2][3], uint8_t colours[], int max);
 
 #endif

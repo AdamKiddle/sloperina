@@ -383,6 +383,7 @@ gz's watch list: values shown on the screen in a box while you play.
 | Item | What it does |
 |---|---|
 | **show on screen** | Show the watches box (also **R + D-pad right** in the game). |
+| **show in free camera** | Keep the watches on screen while **debug > free camera** is on (off at first: they're hidden while a camera tool has the controller). Only the free camera: the explorer, the actor browser and placing still follow **settings > menu settings > watches while exploring**. |
 | **watches box > position** | Top-left, top-right, bottom-left, bottom-right, top-centre, bottom-centre, or **custom**. |
 | **watches box > move watches position** | Move the box anywhere: the D-pad glides it (hold to speed up), **L** leaves it there. It's shown while you move it, and so is the input display if it's on. |
 
@@ -612,6 +613,38 @@ Caveats:
   - **B** finishes and gives the camera back (to Link, or to the free camera if it was on).
 
   The game gets no input meanwhile, as with the free camera. Opening the menu holds it until the menu's closed; turning the free camera off ends it. Remote control's `input` sticks and buttons work it too.
+
+**mark coordinates**: magenta markers, a ring on the spot with a beam up from it, at coordinates you take from the
+hookshot's hook, the free camera or the actor browser. A marker is drawn at the same coordinates in every map, seen
+through the scenery, so a spot marked in one map can be found in another (the same coordinates fall somewhere else
+there); each keeps the name of the map it was marked in.
+
+- **mark > hookshot hook**: the hook while it's out (hold the game with frame advance to catch it), otherwise the
+  furthest it got on the last shot: where it hooked, or where it turned back. Nothing before the first shot.
+- **mark > free camera**: where the free camera is (its **camera** x, y, z): open the menu while it's on.
+- **mark > actor browser**: the actor the browser's beam is on or locked on to (named after it), or with none, the
+  spot on the ground the beam stands on: open the menu while browsing (or placing, or in the explorer).
+- **show markers** (on at first): off hides every marker at once; each keeps its own tick for when it's on again.
+  - **show beam** (on at first): the beam up from each ring, 6 m tall, to find a marker from afar; off, just the
+    rings.
+- **markers**: a row for each, in gz's buttons (**d-left/right** picks one, **L** presses it): the red cross deletes
+  it (**L** again to be sure), the checkbox shows or hides it, the name renames it with the keyboard, and the
+  coordinates (**x**, **y**, **z** in the heading over them) open the marker's own menu. Last, the map it was marked
+  in. Up to 16.
+
+  The marker's own menu, under its name:
+  - **x**, **y**, **z**: **d-left/right** move the marker by the step (**L** held: ten steps), from where it is, as
+    **link > position** moves Link. It's saved as it moves.
+  - **step (m)**: 0.01, 0.1, 1 (at first) or 10.
+  - **go to**: takes Link to the marker in the map you're in, as **actors**' go to does (the way **load position**
+    moves him, your saved position left alone); the menu closes to watch. A marker from another map can be inside a
+    wall or over a drop there.
+  - Under it, the map it was marked in.
+- **read the markers file again**: the list from the file, after you've edited it by hand.
+
+The markers are saved on the SD card in `sloperinaGZ/markers.txt` as soon as they change, one a line:
+`<shown 1 or 0>, <x>, <y>, <z>, <map>, <name>` (lines starting `#` are left out; the name is the rest of the line, commas
+and all). Copy the file to share markers, or write lines into it yourself and read it again.
 
 **free camera**: takes the picture off Link so you can fly it anywhere. Close the menu to fly, with the same controls as the explorer where they're alike, shown in a bar across the bottom of the screen: the left stick moves along the view, the right stick looks round, **d-up** rises, **d-down** sinks and holding **X** goes six times faster; **ZR** and **ZL** zoom in and out (the camera moving along its view); **A** goes back to Link (behind him, looking at him); **R3** hides the controls bar and shows it again; **L3** hands the controller to Link and back again (the bar says which L3 goes to next: **L3 control Link** while you're moving the camera, **L3 control camera** while you're controlling Link): with Link, the game gets every button but L3 and R3 (so A is his as ever; **R3** still hides the bar) and the camera stays where it is, so you can watch him from there; **Y** follows Link (**Y follow Link: on / off** in the bar): the camera keeps its angle and where it is from him and goes with him as he moves, with you controlling him or not, and moving the camera meanwhile changes where it keeps from him; **B** turns it off and gives the game's camera back, as it was (so does unticking it, or its bind). The game gets no input meanwhile, so Link stands where he was, and the module's other shortcuts (levitate, ragdoll, frame advance...) wait until it's off. What's drawn and culled is the free camera's view, and the watches, air walls and other overlays are drawn from it too. The world isn't loaded round it, though: the game streams the terrain and places the actors round Link, so far from him you see the far, simple terrain and none of the actors there. **R + right stick up** turns it on and off too (**settings > rebind commands**, under **debug**, **free camera on/off**; settings files from before it had a bind get it once), and remote control's `input` sticks and buttons fly it too.
 
@@ -953,7 +986,7 @@ game's pause screen closed):
 Settings are saved on the SD card in `sloperinaGZ/settings.ini` (on an emulator, its virtual SD card) a couple of
 seconds after you close the menu. It's plain `key=value` text: cheats, watches (which, in what order, their types,
 names and whether shown), the watches box, menu size, background, hiding in game menus, language, input display,
-levitate, frame advance, save position, flag logging, void out, remote control and the commands' binds. Delete it to go back to the defaults. Your game saves are never touched.
+levitate, frame advance, save position, flag logging, void out, remote control and the commands' binds. Delete it to go back to the defaults. Your game saves are never touched. The markers of **debug > mark coordinates** are in their own file, `sloperinaGZ/markers.txt`.
 
 The game's pictures sloperinaGZ uses (the controllers in the input display, the menus' parts, the item icons)
 are kept in `sloperinaGZ/cache/` once they're made from your copy of the game, so later starts don't have to make

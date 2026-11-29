@@ -1,7 +1,8 @@
 # Status
 
-Where the work stands, for picking it up again. Last updated 28th November 2026: 0.0.16 released (drowning animals,
-#59).
+Where the work stands, for picking it up again. Last updated 29th November 2026: 0.0.16 released (drowning animals,
+#59); since then #60 (remote control navigation), #62 (watch jumps, per-watch lock) and #63 (CI: a build of each pull
+request) merged, and **debug > mark coordinates** added (not released).
 
 ## Released
 
@@ -179,6 +180,8 @@ The game patches are the same as 0.0.11's (patch v6).
 
 ## Open pull requests
 
+- **#61** memfiles: held actors, Cucco state, actor watches (MutantAura): a draft.
+
 - **#24** Air walls: fill their faces, see-through in a checker (tomlube). Based on 0.0.4.2 and conflicts in four
   files. Master already has most of it: the face type, `airwall_faces`, `gpuui_world` and `gpuui_face` (taken over
   and reworked by the void view, with faces hidden behind the scenery), and `add_wall_faces`, which only void areas
@@ -186,6 +189,15 @@ The game patches are the same as 0.0.11's (patch v6).
   ordinary air walls, and the checker. Suggested: add those on top of master's face code, credit tomlube, close #24.
 
 ## Unfinished or not checked
+
+- **Mark coordinates** (debug > mark coordinates, markers.c; watches > show in free camera), 29th November. Since:
+  the rows compacted under column headings, and a marker's own menu (L on a row's coordinates: x, y, z by a step,
+  **go to** with position_goto), not checked (remote control can't press a row's buttons other than the first). Checked
+  on 1.1.1 by remote control in Goron City: marking from the free camera and the actor browser (an actor's name and
+  position), the notices with no hook shot or the free camera off, delete (L twice), the file written, edited by hand
+  and read again (a hidden marker, a comma in a name), `marker_beams` and `watches_in_free_camera` saved. **Not
+  checked**: the rings and beams on screen (and in another map), the watches staying in the free camera (both need
+  eyes on the picture), marking the hookshot's hook (the loaded save had no hookshot on a button), 1.0.0.
 
 - **What stops Link at a chest** (asked for 27th November: its bump box): its 16-point closed body (GroundObject) is
   part of it, but with all four of its bodies' collisions off Link still stands on it (FINDINGS 9.46). Nothing drawn.

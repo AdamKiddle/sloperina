@@ -16,6 +16,9 @@ extern bool hide_in_game_menus, hide_over_item_wheel;
 /* settings > menu settings > watches / input display while exploring: shown while the free camera, the explorer, look
  * at actors or placing has the controller (hidden there at first) */
 extern bool tools_show_watches, tools_show_input;
+/* watches > show in free camera: the watches kept on screen in the free camera alone (debug > free camera, not the
+ * explorer or the actor browser), whatever watches while exploring says (off at first) */
+extern bool freecam_show_watches;
 /* the world overlays (air walls, void out, save positions, the hookshot's hook, enemy health) are hidden while the
  * game's pause screen or map is open, and while its item wheel is with this (on at first; they fade out and in, so
  * they don't flash; off: they stay over the wheel as they were when it opened) */

@@ -53,6 +53,7 @@
 #include "gamepatch.h"
 #include "hsstore.h"
 #include "lank.h"
+#include "markers.h"
 #include "remake.h"
 #include "actorsmenu.h"
 #include "freecam.h"
@@ -222,11 +223,13 @@ static void command_context(void)
 }
 
 /* settings > menu settings > watches / input display while exploring: left out while a camera tool has the
- * controller (the free camera, the explorer, browsing actors, placing), unless kept */
+ * controller (the free camera, the explorer, browsing actors, placing), unless kept; watches > show in free camera
+ * keeps the watches in the free camera alone (the placer steers the free camera too: not that) */
 static void tools_hide_panels(void)
 {
   bool tool = (placer_active || freecam_on) && !menu_current;
-  gfx_hide_watches = tool && !tools_show_watches;
+  bool freecam_alone = freecam_on && !placer_active;
+  gfx_hide_watches = tool && !tools_show_watches && !(freecam_alone && freecam_show_watches);
   gfx_hide_input = tool && !tools_show_input;
 }
 
@@ -436,6 +439,7 @@ static void fa_hold_game(void)
     if (nvn_present_held())
       shown = true;
     settings_frame(menu_current != 0);
+    markers_frame();
     settings_log_frame();
     /* is the picture still presented, by the game or by us? */
     if (!logged && sys_tick() - paused_at > sys_tick_freq()) {
@@ -574,6 +578,7 @@ static void frame(void)
   job_frame();
   gameimage_frame(); /* the game's pictures (its controllers, its menus' parts), a little each frame */
   settings_frame(menu_current != 0);
+  markers_frame(); /* after settings_frame: the SD card is mounted by settings_load */
   settings_log_frame();
   flaglog_frame(true); /* what this frame's menu and cheats changed */
   savebackup_frame();

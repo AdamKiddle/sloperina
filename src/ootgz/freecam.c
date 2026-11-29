@@ -468,3 +468,12 @@ static void frame_body(bool menu_open)
   look_from_angles();
   keep_follow_off(); /* following: where the controls put it from him is where it stays */
 }
+
+bool freecam_eye(float out[3])
+{
+  if (!freecam_on)
+    return false;
+  for (int i = 0; i < 3; i++)
+    out[i] = (float)eye[i];
+  return true;
+}
