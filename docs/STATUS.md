@@ -1,11 +1,11 @@
 # Status
 
-Where the work stands, for picking it up again. Last updated 29th November 2026: 0.0.17 built (mark coordinates, #60,
-#62, #63), not released.
+Where the work stands, for picking it up again. Last updated 29th November 2026: 0.0.17 released (mark coordinates,
+#60, #62, #63).
 
 ## Released
 
-**0.0.17** (tag `v0.0.17`). Since 0.0.16:
+**0.0.17** (tag `v0.0.17`, GitHub release with `sloperinaGZ-0.0.17.zip`). Since 0.0.16:
 
 - **Mark coordinates** (debug > mark coordinates, markers.c, markerfile.c): magenta rings and beams at coordinates
   taken from the hookshot's hook (out now, or the furthest it got on the last shot: hsstore_hook_pos), the free
