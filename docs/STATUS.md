@@ -1,10 +1,29 @@
 # Status
 
-Where the work stands, for picking it up again. Last updated 29th November 2026: 0.0.16 released (drowning animals,
-#59); since then #60 (remote control navigation), #62 (watch jumps, per-watch lock) and #63 (CI: a build of each pull
-request) merged, and **debug > mark coordinates** added (not released).
+Where the work stands, for picking it up again. Last updated 29th November 2026: 0.0.17 built (mark coordinates, #60,
+#62, #63), not released.
 
 ## Released
+
+**0.0.17** (tag `v0.0.17`). Since 0.0.16:
+
+- **Mark coordinates** (debug > mark coordinates, markers.c, markerfile.c): magenta rings and beams at coordinates
+  taken from the hookshot's hook (out now, or the furthest it got on the last shot: hsstore_hook_pos), the free
+  camera's eye or the actor browser's actor or spot, drawn at the same coordinates in every map; each keeps the map
+  it was marked in. Kept in `sd:/sloperinaGZ/markers.txt` (one a line: shown, x, y, z, map, name; hand-editable, read
+  again from the menu). Rows: delete (L twice), show, rename, and the coordinates open the marker's own menu (x, y, z
+  by a step, go to). **show markers** and **show beam** in settings.ini (`markers_shown`, `marker_beams`).
+  **watches > show in free camera** (`watches_in_free_camera`). The game's style: `menu_item_t.squeeze_from` draws a
+  grid row's cells at 70% from a column on (the markers' columns); two numbers one space apart stay on their cells.
+  Checked on 1.1.1 by remote control (marking from the free camera and browser, delete, the file, the settings), and
+  the user tried the build in game and found it fine (29th November). **Not known**: marking the hookshot's hook,
+  1.0.0.
+- Merged pull requests **#60** (Nikita Sokolsky: remote control lines to navigate the game: `wait until`, `repeat
+  until`, `talk`, `choose`, `place near`, `flag`, `str`, `event`, `menu`), **#62** (MutantAura: watches' wrench to
+  more values, a lock on each watch; jump height's own lock gone, its reset in link > reset jump height) and **#63**
+  (MutantAura: CI builds each pull request and comments a download link).
+- **tests/run_js_height.py fails since #62**: it still uses `js_height_lock` and lacks stubs for #62's lock and
+  drownview calls. The markers' settings are stubbed; the rest is #62's to update.
 
 **0.0.16** (tag `v0.0.16`, GitHub release with `sloperinaGZ-0.0.16.zip`). Since 0.0.15:
 
@@ -189,15 +208,6 @@ The game patches are the same as 0.0.11's (patch v6).
   ordinary air walls, and the checker. Suggested: add those on top of master's face code, credit tomlube, close #24.
 
 ## Unfinished or not checked
-
-- **Mark coordinates** (debug > mark coordinates, markers.c; watches > show in free camera), 29th November. Since:
-  the rows compacted under column headings, and a marker's own menu (L on a row's coordinates: x, y, z by a step,
-  **go to** with position_goto), not checked (remote control can't press a row's buttons other than the first). Checked
-  on 1.1.1 by remote control in Goron City: marking from the free camera and the actor browser (an actor's name and
-  position), the notices with no hook shot or the free camera off, delete (L twice), the file written, edited by hand
-  and read again (a hidden marker, a comma in a name), `marker_beams` and `watches_in_free_camera` saved. **Not
-  checked**: the rings and beams on screen (and in another map), the watches staying in the free camera (both need
-  eyes on the picture), marking the hookshot's hook (the loaded save had no hookshot on a button), 1.0.0.
 
 - **What stops Link at a chest** (asked for 27th November: its bump box): its 16-point closed body (GroundObject) is
   part of it, but with all four of its bodies' collisions off Link still stands on it (FINDINGS 9.46). Nothing drawn.
