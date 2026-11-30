@@ -29,14 +29,15 @@
 #define F_SET_CHILD_MANUALLY 0x86724737u /* DebugParam.IsSetChildhoodManually */
 
 /* how long the override stays on: frames after the game reserved the map (a load measured ~640 on 1.1.1),
- * and at most from the warp */
+ * and at most frames after the warp stopped waiting (for its event, or for an exit) */
 #define OVERRIDE_AGE_AFTER_RESERVED 900
 #define OVERRIDE_AGE_MAX_FRAMES     2400
 
 static int wanted_age = -1; /* -1: follow the game's */
 static int override_age = -1; /* -1: disabled, the map decides */
 static bool holding_override;
-static uint32_t hold_started, hold_reserved; /* frames; hold_reserved 0 until the warp is done */
+/* frames: the last one the warp was still waiting, and when it was done (0 until then) */
+static uint32_t hold_started, hold_reserved;
 
 int age_current(void)
 {
@@ -259,11 +260,6 @@ int age_override(void)
   return override_age;
 }
 
-void age_set_override(int age)
-{
-  override_age = age == AGE_CHILD || age == AGE_ADULT ? age : -1;
-}
-
 static void hold_override(bool on)
 {
   if (holding_override == on)
@@ -271,6 +267,13 @@ static void hold_override(bool on)
   holding_override = on;
   gd_set_bool(F_SET_CHILD_MANUALLY, on);
   log_printf("override age: override %s", on ? "on" : "off");
+}
+
+void age_set_override(int age)
+{
+  override_age = age == AGE_CHILD || age == AGE_ADULT ? age : -1;
+  if (override_age < 0) /* turned off with a warp still waiting: its map's own age rule applies again */
+    hold_override(false);
 }
 
 /* Give Link `age` now (the data is put back if the warp never happens: age_frame) and keep
@@ -347,6 +350,8 @@ static void override_age_frame(void)
   if (!holding_override)
     return;
   uint32_t now = frame_counter();
+  if (warp_pending()) /* the warp still waits (for its event, or for an exit: warp.c's WARP_TIMEOUT_FRAMES) */
+    hold_started = now;
   if (warp_abandoned() || now - hold_started > OVERRIDE_AGE_MAX_FRAMES) {
     hold_override(false);
     return;
