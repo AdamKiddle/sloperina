@@ -29,6 +29,11 @@
 #include "guardview.h"
 #include "interactview.h"
 #include "hitview.h"
+#include "lock.h"
+#include "drownview.h"
+#include "timeofday.h"
+#include "cct.h"
+#include "levitate.h"
 
 _Static_assert(sizeof(uintptr_t) == 8 && sizeof(float) == 4, "requires a 64-bit host with f32");
 _Static_assert(W_X == 0 && W_AIRWALL == 16 && W_JS_HEIGHT == 17, "keep saved watch IDs stable");
@@ -56,6 +61,20 @@ bool remote_enabled;
 bool placer_take_link, tools_show_watches, tools_show_input; /* settings.c: the explorer's and the tools' settings */
 bool freecam_show_watches, markers_beam, markers_shown; /* settings.c: watches in the free camera, the markers */
 bool tod_get(uint32_t *seconds) { (void)seconds; return false; } /* no game clock here */
+/* what the per-watch locks reach besides memory (position axes, drowning, time, facing, y speed): unused here */
+bool lock_available(void) { return false; }
+bool lock_is_set(lock_axis_t axis) { (void)axis; return false; }
+void lock_set(lock_axis_t axis, bool on) { (void)axis; (void)on; }
+bool drownview_address(uintptr_t *addr, int *mw_type) { (void)addr; (void)mw_type; return false; }
+bool drownview_lock_set(bool on) { (void)on; return false; }
+bool drownview_is_locked(void) { return false; }
+bool tod_address(uintptr_t *addr) { (void)addr; return false; }
+bool tod_set(uint32_t seconds) { (void)seconds; return false; }
+bool interactview_door_address(uintptr_t *addr) { (void)addr; return false; }
+bool cct_velocity(uintptr_t expected_actor, vec3f_t *out) { (void)expected_actor; (void)out; return false; }
+bool cct_set_vertical_velocity(uintptr_t expected_actor, float y) { (void)expected_actor; (void)y; return false; }
+bool link_facing(double *fx, double *fz) { (void)fx; (void)fz; return false; }
+bool link_record_turn(double radians) { (void)radians; return false; }
 static char archive_folder[SAVE_FOLDER_LEN];
 const char *savebackup_archive_folder(void) { return archive_folder; }
 void savebackup_set_archive_folder(const char *f) { snprintf(archive_folder, sizeof(archive_folder), "%s", f); }
@@ -315,7 +334,7 @@ static void test_hud(const char *image)
   const gfx_panel_t *p = &s->panel[1];
   assert(!strncmp(p->ch[0], "watches", 7));
   assert(!strncmp(p->ch[1], "jump height  Max", 16));
-  js_height_lock = true;
+  watch_list[0].locked = true; /* shown locked; locked_size 0 writes nothing (test_reset_lock writes) */
   watches_frame(false);
   gfx_frame();
   p = &gfx_published()->panel[1];
@@ -329,7 +348,7 @@ static void test_hud(const char *image)
   assert(!strcmp(watch_list[0].label, "abcdefghijkl"));
   watch_set_label(0, "");
   render_panel(p, image);
-  js_height_lock = false;
+  watch_list[0].locked = false;
   watches_frame(false);
   gfx_frame();
   assert(!strncmp(gfx_published()->panel[1].ch[1], "jump height  Max", 16));
@@ -379,7 +398,7 @@ static void test_menu_filler(const char *image)
 
 static void test_reset_lock(void)
 {
-  assert(!js_height_lock); /* off by default */
+  assert(watch_list[0].id == W_JS_HEIGHT && !watch_entry_is_locked(&watch_list[0])); /* off by default */
   float live[3] = { 123.0f, 42.5f, -123.0f };
   float next[3] = { 321.0f, 11.5f, -321.0f };
   chain(UINT64_C(0x2500000000), 0);
@@ -394,7 +413,8 @@ static void test_reset_lock(void)
   watches_frame(false);
   assert(live[1] == 43.2f);
 
-  js_height_lock = true;
+  assert(js_height_reset() && watch_toggle_lock(0)); /* the lock holds the value it found: Max */
+  assert(watch_entry_is_locked(&watch_list[0]));
   watches_shown = false;
   watches_frame(false);
   assert(live[1] == FLT_MAX); /* enforced with HUD hidden */
@@ -405,11 +425,6 @@ static void test_reset_lock(void)
   live[1] = 45.0f;
   watches_frame(false);
   assert(live[1] == FLT_MAX); /* enforced with the individual watch hidden */
-  watch_remove(0);
-  live[1] = 46.0f;
-  watches_frame(false);
-  assert(live[1] == FLT_MAX); /* removing the readout does not silently unlock it */
-
   live[1] = 47.0f;
   writable = false;
   assert(!js_height_reset());
@@ -438,11 +453,19 @@ static void test_reset_lock(void)
   watches_frame(false);
   assert(next[1] == FLT_MAX && live[1] == 47.0f);
   assert(live[0] == 123.0f && live[2] == -123.0f && next[0] == 321.0f && next[2] == -321.0f);
-  js_height_lock = false;
+  assert(watch_toggle_lock(0) && !watch_entry_is_locked(&watch_list[0]));
   next[1] = 12.2f;
   watches_frame(false);
-  assert(next[1] == 12.2f); /* disabling stops all writes */
-  puts("PASS: reset/lock, exact four-byte writes, read-only/invalid targets, relocation, hidden HUD, unlock");
+  assert(next[1] == 12.2f); /* unlocking stops all writes */
+  assert(watch_toggle_lock(0)); /* a lock holds whatever value it finds */
+  next[1] = 13.0f;
+  watches_frame(false);
+  assert(next[1] == 12.2f);
+  watch_remove(0);
+  next[1] = 14.0f;
+  watches_frame(false);
+  assert(next[1] == 14.0f); /* the lock is the watch's: removing the watch ends it */
+  puts("PASS: reset/lock, exact four-byte writes, read-only/invalid targets, relocation, hidden HUD, unlock, remove");
 }
 
 int main(int argc, char **argv)
