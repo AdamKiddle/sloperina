@@ -87,6 +87,10 @@ works but settings aren't kept.
 `files/exefs` has the files for a tool that rebuilds the game's exefs. Add `subsdk9` and apply
 only the IPS32 whose filename matches the build ID of `main` (offsets include the 0x100-byte NSO header, the usual convention).
 
+For console loaders that use the `subsdk1` slot, use `files/console/exefs` or the CI artifact
+whose name ends in `-console`. Use the module name your loader expects and apply the matching
+IPS32. Install only one copy of the module.
+
 ## Updating
 
 Install the new version the same way; it replaces the old files. Your settings are kept.

@@ -23,17 +23,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Build subsdk9 and IPS patches
-        run: ./docker-make
+      - name: Build and stage install trees
+        run: ./docker-make dist
 
-      - name: Stage build outputs
+      - name: Set artifact names
         id: stage
         run: |
           set -euo pipefail
-          mkdir -p artifact
-          cp bin/subsdk9 bin/*.ips artifact/
-          ls -la artifact/
-
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             echo "artifact_name=sloperinaGZ-pr-${{ github.event.pull_request.number }}" >> "$GITHUB_OUTPUT"
           else
@@ -45,7 +41,15 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.stage.outputs.artifact_name }}
-          path: artifact/
+          path: dist/exefs/
+          if-no-files-found: error
+
+      - name: Upload subsdk1 console artifact
+        id: upload-console
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.stage.outputs.artifact_name }}-console
+          path: dist/console/exefs/
           if-no-files-found: error
 
       - name: Comment artifact link on PR
@@ -56,6 +60,7 @@ jobs:
         env:
           ARTIFACT_NAME: ${{ steps.stage.outputs.artifact_name }}
           ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+          CONSOLE_ARTIFACT_URL: ${{ steps.upload-console.outputs.artifact-url }}
         with:
           script: |
             const marker = '<!-- sloperinaGZ-pr-artifact -->';
@@ -65,9 +70,9 @@ jobs:
             const body = [
               marker,
               `### Build Artifact Ready`,
-              `- **Download:** [${artifactName}.zip](${artifactUrl})`,
+              `- **Standard (\`subsdk9\`):** [${artifactName}.zip](${artifactUrl})`,
+              `- **Console (\`subsdk1\`):** [${artifactName}-console.zip](${process.env.CONSOLE_ARTIFACT_URL})`,
               `- **Commit:** \`${sha}\``,
-              `- **Contents:** \`subsdk9\` and game \`.ips\` patches`,
             ].join('\n');
 
             const { owner, repo } = context.repo;
