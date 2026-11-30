@@ -19,7 +19,6 @@
 #include "flagnames.h"
 #include "gamedata.h"
 #include "gfx.h"
-#include "got.h"
 #include "lang.h"
 #include "link.h"
 #include "quests.h"
@@ -3568,48 +3567,12 @@ static const char *szm_decode(const uint8_t *p, uint32_t n, memfile_t *st)
 
 /* --- sharing: the SD card ---------------------------------------------------------------------- */
 
-typedef struct { void *handle; } fs_dir_t;
-typedef struct {
-  char    name[769];
-  uint8_t pad0[3];
-  int8_t  type; /* 0 directory, 1 file */
-  uint8_t pad1[3];
-  int64_t size;
-} fs_dir_entry_t;
-enum { FS_ENTRY_FILE = 1, FS_OPEN_DIR_ALL = 3 };
-typedef nn_result_t (*open_dir_fn)(fs_dir_t *out, const char *path, int mode);
-typedef nn_result_t (*read_dir_fn)(int64_t *count, fs_dir_entry_t *entries, fs_dir_t dir, int64_t max);
-typedef void (*close_dir_fn)(fs_dir_t dir);
-
-typedef nn_result_t (*delete_tree_fn)(const char *path);
-enum { FS_ENTRY_DIR = 0 };
-
 /* The folder looked at (relative to SZM_DIR, "" for it: the top, which up stops at; folders in folders to
  * MEMFILE_FOLDER_LEN), and the last list of it: its folders first, then its .szm files (without the extension),
  * each A to Z. Exports go into it and imports come from it. */
 static char browsing[MEMFILE_FOLDER_LEN];
 static char file_names[MEMFILE_FILES_MAX][MEMFILE_NAME_MAX + 1];
 static int  file_count, folder_count;
-
-/* the sdk's directory functions, looked up in its exports (as savebackup.c's) */
-static struct {
-  open_dir_fn    open;
-  read_dir_fn    read;
-  close_dir_fn   close;
-  delete_tree_fn delete_tree;
-} dirs;
-
-static bool dir_fns(void)
-{
-  if (!dirs.open) {
-    uintptr_t sdk = got_module_of((uintptr_t)&fs_open); /* an sdk function this module imports */
-    dirs.read = (read_dir_fn)got_export(sdk, "_ZN2nn2fs13ReadDirectoryEPlPNS0_14DirectoryEntryENS0_15DirectoryHandleEl");
-    dirs.close = (close_dir_fn)got_export(sdk, "_ZN2nn2fs14CloseDirectoryENS0_15DirectoryHandleE");
-    dirs.delete_tree = (delete_tree_fn)got_export(sdk, "_ZN2nn2fs26DeleteDirectoryRecursivelyEPKc");
-    dirs.open = (open_dir_fn)got_export(sdk, "_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci");
-  }
-  return dirs.open && dirs.read && dirs.close;
-}
 
 /* SZM_DIR/<folder>[/<name><ext>] */
 static void szm_path(char out[SZM_PATH_LEN], const char *folder, const char *name, const char *ext)
@@ -3622,9 +3585,9 @@ static void szm_path(char out[SZM_PATH_LEN], const char *folder, const char *nam
 static bool dir_exists(const char *path)
 {
   fs_dir_t d;
-  if (!dir_fns() || dirs.open(&d, path, FS_OPEN_DIR_ALL) != 0)
+  if (!sdfs_directory_init() || fs_open_dir(&d, path, FS_OPEN_DIR_ALL) != 0)
     return false;
-  dirs.close(d);
+  fs_close_dir(d);
   return true;
 }
 
@@ -3719,15 +3682,15 @@ int memfile_list_files(void)
   char path[SZM_PATH_LEN];
   szm_path(path, browsing, 0, 0);
   fs_dir_t dir;
-  if (!settings_sd() || !dir_fns() || dirs.open(&dir, path, FS_OPEN_DIR_ALL) != 0)
+  if (!settings_sd() || !sdfs_directory_init() || fs_open_dir(&dir, path, FS_OPEN_DIR_ALL) != 0)
     return 0;
   static fs_dir_entry_t e;
   int64_t got = 0;
   const size_t ext = sizeof(MEMFILE_EXT) - 1;
-  while (file_count < MEMFILE_FILES_MAX && dirs.read(&got, &e, dir, 1) == 0 && got == 1) {
+  while (file_count < MEMFILE_FILES_MAX && fs_read_dir(&got, &e, dir, 1) == 0 && got == 1) {
     e.name[sizeof(e.name) - 1] = 0;
     size_t n = strlen(e.name);
-    bool folder = e.type == FS_ENTRY_DIR;
+    bool folder = e.type == FS_ENTRY_DIRECTORY;
     if (folder ? n > MEMFILE_NAME_MAX
                : e.type != FS_ENTRY_FILE || n <= ext || n - ext > MEMFILE_NAME_MAX ||
                    compare_names(e.name + n - ext, MEMFILE_EXT) != 0)
@@ -3747,7 +3710,7 @@ int memfile_list_files(void)
       memcpy(file_names[i], file_names[i - 1], sizeof(file_names[i]));
     memcpy(file_names[i], name, sizeof(name));
   }
-  dirs.close(dir);
+  fs_close_dir(dir);
   return file_count;
 }
 
@@ -3806,7 +3769,7 @@ bool memfile_delete_file(int i)
 
 bool memfile_make_folder(const char *typed)
 {
-  if (!settings_sd() || !dir_fns()) {
+  if (!settings_sd() || !sdfs_directory_init()) {
     gfx_notice("no SD card: no folder made");
     return false;
   }
@@ -3844,13 +3807,13 @@ bool memfile_delete_folder(void)
     gfx_notice("the top folder can't be deleted");
     return false;
   }
-  if (!settings_sd() || !dir_fns() || !dirs.delete_tree) {
+  if (!settings_sd() || !sdfs_directory_init() || !sdfs_can_delete_tree()) {
     gfx_notice("no SD card: folder not deleted");
     return false;
   }
   char path[SZM_PATH_LEN];
   szm_path(path, browsing, 0, 0);
-  nn_result_t r = dirs.delete_tree(path);
+  nn_result_t r = fs_delete_tree(path);
   if (r != 0) {
     log_printf("memfiles: couldn't delete the folder %s (0x%x)", path, (unsigned)r); /* not menu text */
     gfx_notice("folder not deleted (see the log)");

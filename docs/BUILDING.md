@@ -39,6 +39,12 @@ main or sdk exports it.
 changes such as RGBA8 to RGB10A2 and discards cached pixels from the previous format. It also
 checks that unsupported formats and stale frame-advance copies are rejected.
 
+### SD filesystem host tests
+
+`python tests/run_sdfs.py` checks native and debug mount priority, missing services, and file and
+directory operations through the kaiHEN fallback. Add `--libounce /path/to/libounce` to check the
+wire format against the libounce headers.
+
 ### JS Height host tests
 
 `python tests/run_js_height.py --cc C:/msys64/mingw64/bin/gcc.exe` runs the watch, settings, and
