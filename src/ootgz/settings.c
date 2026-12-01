@@ -65,7 +65,6 @@
 #include "menus.h"
 
 
-#define MOUNT SD_MOUNT
 #define DIR SD_DIR
 #define SETTINGS_FILE DIR "/settings.ini"
 #define LOG_FILE DIR "/log.txt" /* everything the module logs, from this start of the game */
@@ -669,7 +668,7 @@ bool settings_sd(void)
 
 void settings_load(void)
 {
-  if (fs_mount_sd(MOUNT) != 0 && fs_mount_sd_debug(MOUNT) != 0) {
+  if (!sdfs_mount()) {
     log_printf("settings: no SD card access; settings won't be kept");
     gfx_notice("sloperinaGZ: no SD card access, settings won't be kept");
     return;

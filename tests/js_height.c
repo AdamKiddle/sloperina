@@ -154,8 +154,7 @@ void log_printf(const char *fmt, ...) { (void)fmt; }
 size_t log_take_pending(char *out, size_t n) { (void)out; (void)n; return 0; }
 
 /* Only settings.ini is kept, in memory; never opens the user's real files. */
-nn_result_t fs_mount_sd(const char *s) { (void)s; return !sd_available; }
-nn_result_t fs_mount_sd_debug(const char *s) { return fs_mount_sd(s); }
+bool sdfs_mount(void) { return sd_available; }
 nn_result_t fs_create_dir(const char *s) { (void)s; return 0; }
 nn_result_t fs_create_file(const char *s, int64_t n) { (void)s; (void)n; return 0; }
 nn_result_t fs_delete_file(const char *s) { (void)s; return 0; }

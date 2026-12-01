@@ -1,7 +1,7 @@
 # sloperinaGZ (source: src/ootgz): the native (in-game) build. See docs/BUILDING.md.
 #
 #   make            build bin/subsdk9 and one bin/<build id>.ips per supported game
-#   make dist       stage install trees in dist/ (atmosphere/, lichii/, exefs/)
+#   make dist       stage install trees in dist/ (atmosphere/, lichii/, exefs/, console/)
 #   make clean
 #
 # Needs devkitA64 (DEVKITPRO set) and a host C compiler; ./docker-make runs this Makefile in
@@ -105,15 +105,19 @@ $(OBJDIR)/host/nativepreview: $(NATIVEUI_SRC) $(HDRS)
 #   atmosphere/exefs_patches/$(NAME)/<build id>.ips
 # Lichii / Eden: load/<program id>/sloperinaGZ/exefs/{subsdk9,<build id>.ips}
 # exefs/: add subsdk9 to exefs and apply the matching .ips to main.
+# console/exefs/: same module in the subsdk1 slot, with the matching patches.
 dist: all
 	rm -rf $(DISTDIR)
 	mkdir -p $(DISTDIR)/atmosphere/contents/$(PROGRAM_ID)/exefs \
 	         $(DISTDIR)/atmosphere/exefs_patches/$(NAME) \
-	         $(DISTDIR)/lichii/load/$(PROGRAM_ID)/$(NAME)/exefs $(DISTDIR)/exefs
+	         $(DISTDIR)/lichii/load/$(PROGRAM_ID)/$(NAME)/exefs $(DISTDIR)/exefs \
+	         $(DISTDIR)/console/exefs
 	cp $(BINDIR)/$(SUBSDK) $(DISTDIR)/atmosphere/contents/$(PROGRAM_ID)/exefs/
 	cp $(PATCHES) $(DISTDIR)/atmosphere/exefs_patches/$(NAME)/
 	cp $(BINDIR)/$(SUBSDK) $(PATCHES) $(DISTDIR)/lichii/load/$(PROGRAM_ID)/$(NAME)/exefs/
 	cp $(BINDIR)/$(SUBSDK) $(PATCHES) $(DISTDIR)/exefs/
+	cp $(BINDIR)/$(SUBSDK) $(DISTDIR)/console/exefs/subsdk1
+	cp $(PATCHES) $(DISTDIR)/console/exefs/
 	# the SD card: the translation template (tools/lang_template.py), sd:/sloperinaGZ/lang/
 	mkdir -p $(DISTDIR)/sd/$(NAME)/lang && cp lang/template.json $(DISTDIR)/sd/$(NAME)/lang/
 

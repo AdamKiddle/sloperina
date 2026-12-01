@@ -203,7 +203,7 @@ nn_result_t fs_write(fs_file_t f, int64_t offset, const void *buf, size_t size, 
 }
 void fs_close(fs_file_t f) { (void)f; }
 
-static nn_result_t fake_open_dir(fs_dir_t *out, const char *path, int mode)
+nn_result_t fs_open_dir(fs_dir_t *out, const char *path, int mode)
 {
   (void)mode;
   out->handle = 0;
@@ -211,7 +211,7 @@ static nn_result_t fake_open_dir(fs_dir_t *out, const char *path, int mode)
   snprintf(sd_list_path, sizeof(sd_list_path), "%s", path);
   return sd_find_dir(path) < 0;
 }
-static nn_result_t fake_read_dir(int64_t *count, fs_dir_entry_t *e, fs_dir_t dir, int64_t max)
+nn_result_t fs_read_dir(int64_t *count, fs_dir_entry_t *e, fs_dir_t dir, int64_t max)
 {
   (void)dir; (void)max;
   *count = 0;
@@ -223,7 +223,7 @@ static nn_result_t fake_read_dir(int64_t *count, fs_dir_entry_t *e, fs_dir_t dir
       continue;
     memset(e, 0, sizeof(*e));
     snprintf(e->name, sizeof(e->name), "%s", strrchr(path, '/') + 1);
-    e->type = dir ? FS_ENTRY_DIR : FS_ENTRY_FILE;
+    e->type = dir ? FS_ENTRY_DIRECTORY : FS_ENTRY_FILE;
     e->size = dir ? 0 : (int64_t)sd_files[i].size;
     sd_list_at++;
     *count = 1;
@@ -231,8 +231,8 @@ static nn_result_t fake_read_dir(int64_t *count, fs_dir_entry_t *e, fs_dir_t dir
   }
   return 0;
 }
-static void fake_close_dir(fs_dir_t dir) { (void)dir; }
-static nn_result_t fake_delete_tree(const char *path)
+void fs_close_dir(fs_dir_t dir) { (void)dir; }
+nn_result_t fs_delete_tree(const char *path)
 {
   if (sd_find_dir(path) < 0)
     return 1;
@@ -244,16 +244,8 @@ static nn_result_t fake_delete_tree(const char *path)
       sd_dirs[i].used = false;
   return 0;
 }
-uintptr_t got_module_of(uintptr_t addr) { (void)addr; return 1; }
-void *got_export(uintptr_t module, const char *name)
-{
-  (void)module;
-  if (strstr(name, "OpenDirectory")) return (void *)fake_open_dir;
-  if (strstr(name, "ReadDirectory")) return (void *)fake_read_dir;
-  if (strstr(name, "CloseDirectory")) return (void *)fake_close_dir;
-  if (strstr(name, "DeleteDirectoryRecursively")) return (void *)fake_delete_tree;
-  return 0;
-}
+bool sdfs_directory_init(void) { return true; }
+bool sdfs_can_delete_tree(void) { return true; }
 
 /* --- simulated GameData, actors, world/navi/warp/camera state ---------------------------------- */
 
