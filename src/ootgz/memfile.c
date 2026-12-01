@@ -183,7 +183,7 @@ typedef struct {
 #define PLAYER_RESTART_BYTES 0x2Cu /* Player component +0x18A4..+0x18CF restart point & cooldown */
 
 enum { ACTOR_F_LIFE = 1, ACTOR_F_DEAD = 2, ACTOR_F_ENEMY = 4, ACTOR_F_BB = 8 };
-enum { CUCCO_F_HOME = 1, CUCCO_F_DROWN = 2, CUCCO_F_FADE = 4 };
+enum { CUCCO_F_HOME = 1, CUCCO_F_DROWN = 2, CUCCO_F_FADE = 4, CUCCO_F_WATER = 8 };
 enum { HELD_F_LIFE = 1, HELD_F_CUCCO = 2 };
 
 typedef struct {
@@ -213,6 +213,10 @@ typedef struct {
   float    model_alpha;        /* ModelComponent +0x80 */
   float    model_fade_step;    /* ModelComponent +0x11C */
   uint32_t model_fade_flags;   /* ModelComponent +0x128 */
+  uint16_t water_1d0;          /* CCT WaterContactInfo +0x1D0 (bit 0 = in water) */
+  uint8_t  water_190;          /* CCT WaterContactInfo +0x190 (bit 0 = water contact) */
+  uint8_t  pad2;
+  float    water_depth;        /* CCT WaterContactInfo +0x120 (depth > 0.3m triggers drown/jump loop) */
 } memfile_cucco_t;
 
 typedef struct {
@@ -2499,6 +2503,54 @@ static void restore_model_fade(uintptr_t actor, const memfile_cucco_t *c)
   }
 }
 
+static uintptr_t actor_water_contact_info(uintptr_t actor, bool write)
+{
+  if (!actor || !sys_mapped(actor + A_COMPONENTS, 8, SYS_PERM_R))
+    return 0;
+  uintptr_t comps = sys_ptr(actor + A_COMPONENTS);
+  uintptr_t phys = comps && !(comps & 7u) && sys_mapped(comps + ACOMP_PHYSICS, 8, SYS_PERM_R)
+                   ? sys_ptr(comps + ACOMP_PHYSICS) : 0;
+  uintptr_t p20 = phys && !(phys & 7u) && sys_mapped(phys + 0x20, 8, SYS_PERM_R) ? sys_ptr(phys + 0x20) : 0;
+  uintptr_t cct = p20 && !(p20 & 7u) && sys_mapped(p20 + 0x10, 8, SYS_PERM_R) ? sys_ptr(p20 + 0x10) : 0;
+  uintptr_t c8 = cct && !(cct & 7u) && sys_mapped(cct + 0x08, 8, SYS_PERM_R) ? sys_ptr(cct + 0x08) : 0;
+  uintptr_t wi = c8 && !(c8 & 7u) && sys_mapped(c8 + 0x38, 8, SYS_PERM_R) ? sys_ptr(c8 + 0x38) : 0;
+  uint32_t perm = write ? (SYS_PERM_R | SYS_PERM_W) : SYS_PERM_R;
+  return wi && !(wi & 7u) && sys_mapped(wi, 0x1D2, perm) ? wi : 0;
+}
+
+static void capture_water_contact(uintptr_t actor, memfile_cucco_t *out)
+{
+  uintptr_t wi = actor_water_contact_info(actor, false);
+  if (!wi)
+    return;
+  uint16_t f1d0 = 0;
+  float depth = 0.0f;
+  memcpy(&f1d0, (const void *)(wi + 0x1D0), 2);
+  uint8_t f190 = *(const uint8_t *)(wi + 0x190);
+  memcpy(&depth, (const void *)(wi + 0x120), 4);
+  if (depth != depth || depth < -1e6f || depth > 1e6f)
+    depth = 0.0f;
+  if ((out->flags & CUCCO_F_DROWN) || (f1d0 & 1u) || (f190 & 1u)) {
+    out->water_1d0 = f1d0;
+    out->water_190 = f190;
+    out->water_depth = depth;
+    out->flags |= CUCCO_F_WATER;
+  }
+}
+
+static void restore_water_contact(uintptr_t actor, const memfile_cucco_t *c)
+{
+  if (!c || !(c->flags & CUCCO_F_WATER))
+    return;
+  uintptr_t wi = actor_water_contact_info(actor, true);
+  if (!wi)
+    return;
+  memcpy((void *)(wi + 0x1D0), &c->water_1d0, 2);
+  *(volatile uint8_t *)(wi + 0x190) = c->water_190;
+  if (c->water_depth == c->water_depth && c->water_depth > -1e6f && c->water_depth < 1e6f)
+    memcpy((void *)(wi + 0x120), &c->water_depth, 4);
+}
+
 static bool capture_cucco_state(uintptr_t actor, uint64_t instance_id, uint32_t name_hash, memfile_cucco_t *out)
 {
   *out = (memfile_cucco_t){ 0 };
@@ -2551,11 +2603,13 @@ static bool capture_cucco_state(uintptr_t actor, uint64_t instance_id, uint32_t 
     }
   }
   capture_model_fade(actor, out, (out->flags & CUCCO_F_DROWN) != 0);
+  capture_water_contact(actor, out);
   if (out->flags & (CUCCO_F_DROWN | CUCCO_F_FADE))
-    log_printf("memfile save: cucco id=%#lx flags=%#x node=%u ctr=%.1f lwc=%d alpha=%.2f fflags=%#x fact=%u vflags=%#x", /* not menu text */
+    log_printf("memfile save: cucco id=%#lx flags=%#x node=%u ctr=%.1f lwc=%d alpha=%.2f fflags=%#x fact=%u vflags=%#x w=(%#x,%#x,%.2f)", /* not menu text */
                (unsigned long)instance_id, (unsigned)out->flags, (unsigned)out->active_node, (double)out->counter_val,
                (int)out->landing_water_count, (double)out->model_alpha, (unsigned)out->model_fade_flags,
-               (unsigned)out->model_fade_active, (unsigned)out->model_vis_flags);
+               (unsigned)out->model_fade_active, (unsigned)out->model_vis_flags,
+               (unsigned)out->water_1d0, (unsigned)out->water_190, (double)out->water_depth);
   return out->flags != 0;
 }
 
@@ -2987,6 +3041,10 @@ static void step_drown_job(drown_job_t *j)
                (unsigned long)j->actor, (unsigned)j->cucco.active_node, (double)j->cucco.counter_val,
                (int)j->cucco.landing_water_count, j->frames);
   }
+  /* Keep the saved CCT WaterContactInfo applied while fast-forwarding/entering InterruptDrown:
+   * a Cucco picked up out of water keeps its frozen WaterContactInfo (+0x1D0/+0x190/depth) until
+   * dropped or leaving the area, which is what drives the 3 quick jump checks after LOOK (125). */
+  restore_water_contact(j->actor, &j->cucco);
 
   uintptr_t local_bb = unit_local_blackboard(unit, ctrl, true);
   uint16_t want = j->cucco.active_node;
@@ -3789,6 +3847,8 @@ static void apply_held_actor_state(uintptr_t target, const memfile_held_t *h)
   if (h->flags & HELD_F_CUCCO) {
     if (h->cucco.flags & CUCCO_F_HOME)
       write_home_pos(target, h->cucco.home_pos);
+    if (h->cucco.flags & CUCCO_F_WATER)
+      restore_water_contact(target, &h->cucco);
     if (!(h->cucco.flags & CUCCO_F_DROWN) && cucco_fade_active(&h->cucco))
       restore_model_fade(target, &h->cucco);
   }
@@ -4703,7 +4763,8 @@ void memfile_frame(void)
 #define SZM_SCALAR_SIZE 18u /* format 2's records; a file's own are at least this */
 #define SZM_STRING_SIZE (4u + GD_STR_LEN)
 #define SZM_ACTOR_SIZE  78u /* + u32 bb_off, u32 bb_len after name_hash */
-#define SZM_CUCCO_SIZE  56u
+#define SZM_CUCCO_MIN_SIZE 56u
+#define SZM_CUCCO_SIZE     64u
 #define SZM_FILE_MAX    (GD_MAX_SAVE_BUF + (1u << 20))
 #define SZM_SLACK       0x10000u /* room for every section but the snapshot and the session fields */
 #define SZM_DIR         SD_DIR "/" MEMFILE_DIR_NAME
@@ -4923,6 +4984,10 @@ static uint8_t *szm_encode(const memfile_t *st, const char *name, uint32_t *size
       OUT(&o, c->model_alpha);
       OUT(&o, c->model_fade_step);
       OUT(&o, c->model_fade_flags);
+      OUT(&o, c->water_1d0);
+      OUT(&o, c->water_190);
+      OUT(&o, zero8);
+      OUT(&o, c->water_depth);
     }
     out_end(&o, at);
   }
@@ -4952,6 +5017,11 @@ static uint8_t *szm_encode(const memfile_t *st, const char *name, uint32_t *size
       OUT(&o, h->cucco.model_alpha);
       OUT(&o, h->cucco.model_fade_step);
       OUT(&o, h->cucco.model_fade_flags);
+      if (h->cucco.flags & CUCCO_F_WATER) {
+        OUT(&o, h->cucco.water_1d0);
+        OUT(&o, h->cucco.water_190);
+        OUT(&o, h->cucco.water_depth);
+      }
     }
     out_end(&o, at);
   }
@@ -5157,7 +5227,7 @@ static bool szm_actors(const uint8_t *p, uint32_t size, memfile_t *st)
 
 static bool szm_cuccos(const uint8_t *p, uint32_t size, memfile_t *st)
 {
-  uint32_t record = 0, count = in_records(&p, size, SZM_CUCCO_SIZE, &record);
+  uint32_t record = 0, count = in_records(&p, size, SZM_CUCCO_MIN_SIZE, &record);
   if (count > MEMFILE_CUCCOS_MAX)
     count = MEMFILE_CUCCOS_MAX;
   if (!count)
@@ -5180,6 +5250,13 @@ static bool szm_cuccos(const uint8_t *p, uint32_t size, memfile_t *st)
     memcpy(&c.model_alpha, p + 44, 4);
     memcpy(&c.model_fade_step, p + 48, 4);
     memcpy(&c.model_fade_flags, p + 52, 4);
+    if (record >= SZM_CUCCO_SIZE) {
+      memcpy(&c.water_1d0, p + 56, 2);
+      c.water_190 = p[58];
+      memcpy(&c.water_depth, p + 60, 4);
+    } else {
+      c.flags &= (uint8_t)~CUCCO_F_WATER;
+    }
     if (c.instance_id && c.instance_id != UINT64_MAX && c.instance_id != 0xFFFFFFFFull)
       st->cuccos[st->cucco_count++] = c;
   }
@@ -5223,8 +5300,12 @@ static bool szm_held(szm_in_t *in, memfile_t *st)
     if (!IN(in, h.cucco.flags) || !IN(in, h.cucco.model_fade_active) || !IN(in, h.cucco.model_vis_flags) ||
         !IN(in, h.cucco.active_node) || !IN(in, h.cucco.home_pos) || !IN(in, h.cucco.counter_val) ||
         !IN(in, h.cucco.air_val) || !IN(in, h.cucco.landing_water_count) || !IN(in, h.cucco.model_alpha) ||
-        !IN(in, h.cucco.model_fade_step) || !IN(in, h.cucco.model_fade_flags))
+        !IN(in, h.cucco.model_fade_step) || !IN(in, h.cucco.model_fade_flags)) {
       h.flags &= (uint8_t)~HELD_F_CUCCO;
+    } else if (h.cucco.flags & CUCCO_F_WATER) {
+      if (!IN(in, h.cucco.water_1d0) || !IN(in, h.cucco.water_190) || !IN(in, h.cucco.water_depth))
+        h.cucco.flags &= (uint8_t)~CUCCO_F_WATER;
+    }
   }
   h.valid = true;
   st->held = h;

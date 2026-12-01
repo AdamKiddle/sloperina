@@ -3373,12 +3373,21 @@ static void test_held_drowning_cucco_mid_jump(void)
   add_region(c_lwc, sizeof(c_lwc), SYS_PERM_R | SYS_PERM_W);
   add_region(c_fw, sizeof(c_fw), SYS_PERM_R | SYS_PERM_W);
 
+  /* Simulate frozen WaterContactInfo from picking up Cucco out of water (+0x1D0=1, +0x190=1, depth=0.309) */
+  uint16_t saved_1d0 = 1u;
+  float saved_depth = 0.309f;
+  memcpy(c_winfo + 0x1D0, &saved_1d0, 2);
+  c_winfo[0x190] = 1u;
+  memcpy(c_winfo + 0x120, &saved_depth, 4);
+
   assert(memfile_save(0));
   complete_mock_save(GD_SAVE_MAGIC, 256, "held_drown");
   memfile_frame();
   assert(phase == L_IDLE && memfiles[0].held.valid && (memfiles[0].held.flags & HELD_F_CUCCO));
   assert(memfiles[0].held.cucco.active_node == CUCCO_NODE_JUMP);
   assert(memfiles[0].held.cucco.landing_water_count == 1);
+  assert((memfiles[0].held.cucco.flags & CUCCO_F_WATER) && memfiles[0].held.cucco.water_1d0 == 1u &&
+         memfiles[0].held.cucco.water_190 == 1u && memfiles[0].held.cucco.water_depth == saved_depth);
   assert(!(memfiles[0].held.cucco.flags & CUCCO_F_FADE)); /* vis+0xB0=0x05 must not trigger false fade */
 
   /* Reset to fresh unheld non-drowning state in state=6 (LOD/not yet appeared) before reload */
@@ -3435,12 +3444,12 @@ static void test_held_drowning_cucco_mid_jump(void)
     if (*(uint32_t *)(c_slot0 + 0x4C) == ACTION_VERB_DROWN && !drown_entered) {
       assert(ai_ctrl_update_calls == 1 && last_ai_ctrl_target == (uintptr_t)c_intseq_ctrl);
       assert(sim_intseq_saw_in_water && sim_intseq_saw_vflag_cleared);
-      /* WaterContactInfo and verb flags must already be restored immediately after InterruptSeq update */
+      /* WaterContactInfo must be restored to the saved water contact (not left at the 100.0f trigger value) */
       uint16_t cur_1d0 = 0;
       float cur_depth = -1.0f;
       memcpy(&cur_1d0, c_winfo + 0x1D0, 2);
       memcpy(&cur_depth, c_winfo + 0x120, 4);
-      assert(cur_1d0 == orig_1d0 && c_winfo[0x190] == 0x04u && cur_depth == 0.0f);
+      assert(cur_1d0 == saved_1d0 && c_winfo[0x190] == 1u && cur_depth == saved_depth);
       assert(c_bsa[0x4B0u + (size_t)verb_wait * 16u + 9u] == 0x0Au);
       drown_entered = true;
       c_fw[0] = c_safe[0] ? 0 : 1;

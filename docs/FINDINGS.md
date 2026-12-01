@@ -2853,8 +2853,15 @@ Player packs) runs `ExecutePlayerReactionPreAbyss` and the event `DmF_SY_FallDow
       next frame nobody refreshes `slot0`, so `BSAComponent` falls back to `Wait` (`0x28`) and then re-enters
       `InterruptStruggle` (`0x9E`). Temporarily arming `WaterContactInfo` (and clearing `vflag` bit 3 if set), ticking
       `AIController::update([[[bsa + 0x3CD0]] + 0x18], dt0, dt1)` once, and immediately restoring `WaterContactInfo`
-      enters `InterruptDrown` cleanly (`via=1 diag=300`, confirmed live on 1.1.1: `cur_verb` switches to `0x9D` on `+1f`
+      enters `InterruptDrown` cleanly (`via=1`, confirmed live on 1.1.1: `cur_verb` switches to `0x9D` on `+1f`
       and stays locked out of `InterruptStruggle` with `WarpPos` frozen while Link runs outside).
+    - **Frozen `WaterContactInfo` while held out of water:** picking up a drowning Cucco freezes its CCT water contact
+      update, so `WaterContactInfo` retains its pre-pickup values (`+0x1D0 = 1`, `+0x190 = 1`, `depth > 0.3`) until the
+      Cucco is dropped or exits the area. After `LOOK` (`125`) ends, `JUMP` (`77`) checks `WaterContactInfo` after the
+      10-frame air timer (`119`): with `WaterContactInfo` still marked in water, each jump ends in `11.0` counts and
+      steps cleanly through jumps `1 -> 2 -> 3 -> SINK (14)` in ~2 s; without `WaterContactInfo` restored, jump 1 never
+      sees water contact and stalls at `1 of 3` until the 600-count failsafe times out. `memfile.c` now saves and
+      restores `WaterContactInfo` (`+0x1D0`, `+0x190`, `+0x120`) under `CUCCO_F_WATER`.
   - `ModelComponent` (`[comps+0x260]`) alpha fade update (`main+0x2E1EB10` [`0x2DCA4xx`]; identical offsets in 1.0.0):
     `+0x80` current alpha (`0..1`), `+0x84` previous alpha, `+0x11C` step (`1/FadeFrame`: `1/60` = `0.0167` during
     `CUCCO_NODE_SINK` fade-out, `1/10` = `0.1000` during `CUCCO_NODE_FADE_IN` fade-in, default `1/6`), `+0x120`
