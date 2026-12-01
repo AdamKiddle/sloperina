@@ -3178,11 +3178,11 @@ static void test_held_drowning_cucco_mid_jump(void)
   static _Alignas(8) uint8_t amgr[0x80], ent[AENTRY_SIZE], pre[0x100];
   static _Alignas(8) uint8_t link_act[0x400], link_comps[0x400], link_lifter[0x300], link_bsa[0x200], link_handle_ent[0x60];
   static _Alignas(8) uint8_t c[0x540], c_comps[0x400], c_bb_c[0x20], c_bb[BB_STRUCT_LEN], c_liftable[0x2A0];
-  static _Alignas(8) uint8_t c_bsa[0x1600], c_slot0[0x90], c_hold[0xA0], c_ctrl[0x220], c_unit_bb[BB_STRUCT_LEN];
+  static _Alignas(8) uint8_t c_bsa[0x3D00], c_slot0[0x90], c_hold[0xA0], c_ctrl[0x220], c_unit_bb[BB_STRUCT_LEN];
   static _Alignas(8) uint8_t c_brain_entry[0x28], c_brain_ctrl[0x1C0], c_brain_unit[0x20], c_brain_def[0x20];
   static _Alignas(8) uint8_t c_intseq_entry[0x28], c_intseq_ctrl[0x1C0], c_intseq_unit[0x20], c_intseq_def[0x20];
   static _Alignas(8) uint8_t c_phys[0x30], c_p20[0x1A0], c_cct[0x20], c_c8[0x48], c_winfo[0x1E0];
-  static uintptr_t c_hold_elems[7], c_brain_unit_ptr[1], c_intseq_unit_ptr[1];
+  static uintptr_t c_hold_elems[7], c_brain_unit_ptr[1], c_intseq_unit_ptr[1], c_intseq_slot[1];
   static _Alignas(8) uint8_t c_def[0x20], c_unit[0xA0], c_model[0x150], c_vis[0xC0];
   static _Alignas(8) uint8_t c_nodes_mem[6][0x60];
   static uintptr_t c_defs[1], c_units[3], c_node_ptrs[140];
@@ -3267,7 +3267,7 @@ static void test_held_drowning_cucco_mid_jump(void)
   memcpy(c_slot0 + 0x4C, &verb_drown, 4);
   memcpy(c_hold + 0x00, &cnt7, 4);
   p = (uintptr_t)c_hold_elems; memcpy(c_hold + 0x08, &p, 8);
-  /* elems[5] = Brain (decoy), elems[6] = InterruptSeq (matched via [[wrapper+0x20]]->+0x10->+0x10) */
+  /* elems[5] = Brain (decoy), [[[bsa+0x3CD0]]+0x18] = InterruptSeq (matched via [[wrapper+0x20]]->+0x10->+0x10) */
   p = (uintptr_t)aib_brain;  memcpy(c_brain_def + 0x10, &p, 8);
   p = (uintptr_t)c_brain_def; memcpy(c_brain_unit + 0x10, &p, 8);
   c_brain_unit_ptr[0] = (uintptr_t)c_brain_unit;
@@ -3279,7 +3279,8 @@ static void test_held_drowning_cucco_mid_jump(void)
   c_intseq_unit_ptr[0] = (uintptr_t)c_intseq_unit;
   p = (uintptr_t)c_intseq_unit_ptr; memcpy(c_intseq_ctrl + 0x20, &p, 8);
   p = (uintptr_t)c_intseq_ctrl; memcpy(c_intseq_entry + 0x18, &p, 8);
-  c_hold_elems[6] = (uintptr_t)c_intseq_entry;
+  c_intseq_slot[0] = (uintptr_t)c_intseq_entry;
+  p = (uintptr_t)c_intseq_slot; memcpy(c_bsa + 0x3CD0, &p, 8);
   p = (uintptr_t)c_ctrl;     memcpy(c_hold + 0x80, &p, 8);
   sim_intseq_bsa = (uintptr_t)c_bsa;
   sim_intseq_winfo = (uintptr_t)c_winfo;
@@ -3343,6 +3344,7 @@ static void test_held_drowning_cucco_mid_jump(void)
   add_region(c_hold, sizeof(c_hold), SYS_PERM_R | SYS_PERM_W);
   add_region(c_hold_elems, sizeof(c_hold_elems), SYS_PERM_R);
   add_region(c_intseq_entry, sizeof(c_intseq_entry), SYS_PERM_R);
+  add_region(c_intseq_slot, sizeof(c_intseq_slot), SYS_PERM_R);
   add_region(c_intseq_ctrl, sizeof(c_intseq_ctrl), SYS_PERM_R | SYS_PERM_W);
   add_region(c_phys, sizeof(c_phys), SYS_PERM_R);
   add_region(c_p20, sizeof(c_p20), SYS_PERM_R);

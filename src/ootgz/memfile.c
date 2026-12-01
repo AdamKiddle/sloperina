@@ -2762,96 +2762,41 @@ static bool ai_wrapper_has_name(uintptr_t wrapper, const char *needle)
   return false;
 }
 
-static uintptr_t bsa_interruptseq_ctrl(uintptr_t actor, uintptr_t bsa, int *idx_out)
+#define BSA_INTERRUPT_SLOT   0x3CD0u /* InterruptMgr (+0x3018) + 0xCB8: [[[bsa+0x3CD0]]+0x18] = InterruptSeq AIController* */
+
+static uintptr_t bsa_interruptseq_ctrl(uintptr_t actor, uintptr_t bsa)
 {
-  if (idx_out)
-    *idx_out = -1;
-  if (!bsa || !sys_mapped(bsa + BSA_ACTION_HOLDER, 8, SYS_PERM_R))
+  if (!bsa || !sys_mapped(bsa + BSA_INTERRUPT_SLOT, 8, SYS_PERM_R))
     return 0;
-  uintptr_t holder = sys_ptr(bsa + BSA_ACTION_HOLDER);
-  if (!holder || (holder & 7u) || !sys_mapped(holder, 0x10, SYS_PERM_R))
-    return 0;
-  uint32_t count = *(const uint32_t *)holder;
-  uintptr_t elems = sys_ptr(holder + 0x08);
-  if (count && count <= 64u && elems && !(elems & 7u) &&
-      sys_mapped(elems, (size_t)count * 8u, SYS_PERM_R)) {
-    for (uint32_t i = 0; i < count; i++) {
-      uintptr_t entry = sys_ptr(elems + (size_t)i * 8u);
-      if (!entry || (entry & 7u) || !sys_mapped(entry, 0x20, SYS_PERM_R))
-        continue;
-      uintptr_t wrapper = sys_ptr(entry + 0x18);
-      if (ai_wrapper_has_name(wrapper, "interruptseq")) {
-        if (idx_out)
-          *idx_out = (int)i;
-        return wrapper;
-      }
-    }
-    /* Engine hardcodes elems[6] (+0x30) -> [entry+0x18] for InterruptSeq (1.1.1 0xC1D6C, 1.0.0 0x95674). */
-    if (count >= 7u) {
-      uintptr_t e6 = sys_ptr(elems + 6u * 8u);
-      uintptr_t w6 = e6 && !(e6 & 7u) && sys_mapped(e6, 0x20, SYS_PERM_R) ? sys_ptr(e6 + 0x18) : 0;
-      if (w6 && !(w6 & 7u) && sys_mapped(w6, 0x200, SYS_PERM_R | SYS_PERM_W) &&
-          sys_ptr(w6 + 0x1F0) == actor) {
-        if (idx_out)
-          *idx_out = 106;
-        return w6;
-      }
-    }
-  }
-  /* Secondary direct AIController* array at [holder+0x10/+0x18] (1.1.1 0xD5DB0). */
-  uint32_t cnt2 = 0;
-  uintptr_t elems2 = 0;
-  if (sys_mapped(holder, 0x20, SYS_PERM_R)) {
-    cnt2 = *(const uint32_t *)(holder + 0x10);
-    elems2 = sys_ptr(holder + 0x18);
-    if (cnt2 && cnt2 <= 64u && elems2 && !(elems2 & 7u) &&
-        sys_mapped(elems2, (size_t)cnt2 * 8u, SYS_PERM_R)) {
-      for (uint32_t i = 0; i < cnt2; i++) {
-        uintptr_t ctrl = sys_ptr(elems2 + (size_t)i * 8u);
-        if (ai_wrapper_has_name(ctrl, "interruptseq")) {
-          if (idx_out)
-            *idx_out = 200 + (int)i;
-          return ctrl;
-        }
-      }
-    }
-  }
-  uintptr_t e6 = (count >= 7u && count <= 64u && elems && !(elems & 7u) &&
-                  sys_mapped(elems + 48u, 8, SYS_PERM_R)) ? sys_ptr(elems + 48u) : 0;
-  uintptr_t w6 = e6 && !(e6 & 7u) && sys_mapped(e6, 0x20, SYS_PERM_R) ? sys_ptr(e6 + 0x18) : 0;
-  uintptr_t w6_act = w6 && !(w6 & 7u) && sys_mapped(w6, 0x200, SYS_PERM_R) ? sys_ptr(w6 + 0x1F0) : 0;
-  uintptr_t w6_p20 = w6 && !(w6 & 7u) && sys_mapped(w6, 0x28, SYS_PERM_R) ? sys_ptr(w6 + 0x20) : 0;
-  log_printf("memfiles: intseq miss holder=%#lx cnt=%u elems=%#lx e6=%#lx w6=%#lx w6act=%#lx w6p20=%#lx cnt2=%u e2=%#lx", /* not menu text */
-             (unsigned long)holder, (unsigned)count, (unsigned long)elems, (unsigned long)e6,
-             (unsigned long)w6, (unsigned long)w6_act, (unsigned long)w6_p20, (unsigned)cnt2, (unsigned long)elems2);
+  uintptr_t p1 = sys_ptr(bsa + BSA_INTERRUPT_SLOT);
+  uintptr_t p2 = p1 && !(p1 & 7u) && sys_mapped(p1, 8, SYS_PERM_R) ? sys_ptr(p1) : 0;
+  uintptr_t w = p2 && !(p2 & 7u) && sys_mapped(p2, 0x20, SYS_PERM_R) ? sys_ptr(p2 + 0x18) : 0;
+  if (ai_wrapper_has_name(w, "interruptseq"))
+    return w;
+  if (w && !(w & 7u) && sys_mapped(w, 0x200, SYS_PERM_R | SYS_PERM_W) &&
+      sys_ptr(w + 0x1F0) == actor)
+    return w;
   return 0;
 }
 
-/* Enter InterruptDrown (0x9D) through Kokko.interruptseq.root (SelectorBSAKokkoInterruptAction -> YesInterrupt ->
- * ExecuteBSASetInterruptActionVerb), matching how the game enters drowning naturally (FINDINGS 9.48). Calling
+/* Enter InterruptDrown (0x9D) through InterruptSeq (SelectorBSAKokkoInterruptAction -> YesInterrupt ->
+ * ExecuteBSASetInterruptActionVerb), matching how the game enters drowning naturally (FINDINGS 9.50). Calling
  * BSAComponent::setActionVerb alone leaves InterruptSeq in NoInterrupt (or holding 0x9E), causing the next frame's
  * BSAComponent tick to fall back to Wait (0x28) and then re-enter InterruptStruggle (0x9E) when held out of water.
  * Once InterruptSeq is in YesInterrupt(0x9D), selectInterruptVerb sees cur_verb == 0x9D and returns 0 so
  * InterruptStruggle never runs (preserving frozen WarpPos while held) until InterruptDrown completes. */
-static int cucco_trigger_drown_interrupt(uintptr_t actor, uintptr_t bsa, const memfile_cucco_t *c,
-                                         int *via_out, int *diag_out)
+static int cucco_trigger_drown_interrupt(uintptr_t actor, uintptr_t bsa, const memfile_cucco_t *c, int *via_out)
 {
   if (via_out)
     *via_out = 0;
-  int diag = 0;
   cucco_prep_drown_enter(actor, c);
   if (bsa && z64hd_game && z64hd_game->ai_controller_update) {
-    int cidx = -1;
-    uintptr_t intseq = bsa_interruptseq_ctrl(actor, bsa, &cidx);
+    uintptr_t intseq = bsa_interruptseq_ctrl(actor, bsa);
     uintptr_t comps = sys_mapped(actor + A_COMPONENTS, 8, SYS_PERM_R) ? sys_ptr(actor + A_COMPONENTS) : 0;
     uintptr_t phys = comps && !(comps & 7u) && sys_mapped(comps + ACOMP_PHYSICS, 8, SYS_PERM_R)
                      ? sys_ptr(comps + ACOMP_PHYSICS) : 0;
     uintptr_t p20 = phys && !(phys & 7u) && sys_mapped(phys + 0x20, 8, SYS_PERM_R) ? sys_ptr(phys + 0x20) : 0;
-    if (!intseq) {
-      diag = 1;
-    } else if (!p20 || (p20 & 7u) || !sys_mapped(p20, 0x18, SYS_PERM_R)) {
-      diag = 2;
-    } else {
+    if (intseq && p20 && !(p20 & 7u) && sys_mapped(p20, 0x18, SYS_PERM_R)) {
       uintptr_t cct = sys_ptr(p20 + 0x10);
       uintptr_t winfo = 0, water = 0;
       uint16_t orig_1d0 = 0;
@@ -2892,9 +2837,7 @@ static int cucco_trigger_drown_interrupt(uintptr_t actor, uintptr_t bsa, const m
         }
       }
 
-      if (!armed) {
-        diag = cct ? 3 : 4;
-      } else {
+      if (armed) {
         /* Clear slot0 "already requested this frame" so ExecuteBSASetInterruptActionVerb::enter isn't rejected. */
         if (sys_mapped(bsa + BSA_ACTION_SLOTS, 8, SYS_PERM_R)) {
           uintptr_t slot0 = sys_ptr(bsa + BSA_ACTION_SLOTS);
@@ -2941,18 +2884,13 @@ static int cucco_trigger_drown_interrupt(uintptr_t actor, uintptr_t bsa, const m
         if (bsa_slot0_verb(bsa) == ACTION_VERB_DROWN) {
           if (via_out)
             *via_out = 1;
-          if (diag_out)
-            *diag_out = cidx;
           return 0;
         }
-        diag = 10 + cidx;
       }
     }
   }
   if (via_out)
     *via_out = 2;
-  if (diag_out)
-    *diag_out = diag;
   return bsa_request_verb(bsa, ACTION_VERB_DROWN, 0, BSA_VERB_FORCE_DIRECT);
 }
 
@@ -2973,12 +2911,12 @@ static void queue_drown_job(uintptr_t actor, const memfile_cucco_t *c, int delay
         uintptr_t bsa = actor_bsa_comp(actor);
         uint32_t cur_verb = 0;
         if (bsa && (!sys_read32(bsa + BSA_CUR_VERB, &cur_verb) || cur_verb != ACTION_VERB_DROWN)) {
-          int via = 0, diag = 0;
-          int rc = cucco_trigger_drown_interrupt(actor, bsa, c, &via, &diag);
+          int via = 0;
+          int rc = cucco_trigger_drown_interrupt(actor, bsa, c, &via);
           drown_jobs[i].logged_req = true;
-          log_printf("memfiles: drown_job req %#lx node=%u ctr=%.1f lwc=%d verb=%#x slot0=%#x via=%d diag=%d rc=%d", /* not menu text */
+          log_printf("memfiles: drown_job req %#lx node=%u ctr=%.1f lwc=%d verb=%#x slot0=%#x via=%d rc=%d", /* not menu text */
                      (unsigned long)actor, (unsigned)c->active_node, (double)c->counter_val,
-                     (int)c->landing_water_count, (unsigned)cur_verb, (unsigned)bsa_slot0_verb(bsa), via, diag, rc);
+                     (int)c->landing_water_count, (unsigned)cur_verb, (unsigned)bsa_slot0_verb(bsa), via, rc);
         }
       }
       return;
@@ -3032,13 +2970,13 @@ static void step_drown_job(drown_job_t *j)
     if (bsa_slot0_verb(bsa) == ACTION_VERB_DROWN && j->frames < 4)
       return;
     if (j->frames <= 20) {
-      int via = 0, diag = 0;
-      int rc = cucco_trigger_drown_interrupt(j->actor, bsa, &j->cucco, &via, &diag);
+      int via = 0;
+      int rc = cucco_trigger_drown_interrupt(j->actor, bsa, &j->cucco, &via);
       if (!j->logged_req) {
         j->logged_req = true;
-        log_printf("memfiles: drown_job req %#lx node=%u ctr=%.1f lwc=%d verb=%#x slot0=%#x via=%d diag=%d rc=%d", /* not menu text */
+        log_printf("memfiles: drown_job req %#lx node=%u ctr=%.1f lwc=%d verb=%#x slot0=%#x via=%d rc=%d", /* not menu text */
                    (unsigned long)j->actor, (unsigned)j->cucco.active_node, (double)j->cucco.counter_val,
-                   (int)j->cucco.landing_water_count, (unsigned)cur_verb, (unsigned)bsa_slot0_verb(bsa), via, diag, rc);
+                   (int)j->cucco.landing_water_count, (unsigned)cur_verb, (unsigned)bsa_slot0_verb(bsa), via, rc);
       }
     }
     return;
