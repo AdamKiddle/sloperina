@@ -91,10 +91,18 @@ static const warp_map_t *find_map(const char *name)
   return 0;
 }
 
-/* The version of map `name` for `age`, into out: X_Child <-> X_Adult (X_Adult_Alternative -> X_Child).
- * False if the map has an age and its other version isn't known. */
+/* The version of map `name` for `age`, into out: X_Child <-> X_Adult (X_Adult_Alternative -> X_Child), and
+ * HyruleCastle <-> GanonCastle, the castle grounds as a child and as an adult (the market's exit there leads to
+ * one or the other by age). False if the map has an age and its other version isn't known, and for a child in
+ * DinolfosStage, a crater room that makes Link an adult on entry (its GameBancParam is DeathMountainCrater_Adult's). */
 static bool age_version(const char *name, int age, char *out, int len)
 {
+  if (str_equal(name, "HyruleCastle") || str_equal(name, "GanonCastle")) {
+    snprintf(out, len, "%s", age == AGE_CHILD ? "HyruleCastle" : "GanonCastle");
+    return true;
+  }
+  if (age == AGE_CHILD && str_equal(name, "DinolfosStage"))
+    return false;
   const char *age_suffix = name;
   for (const char *p = name; *p; p++)
     if (starts_with(p, "_Child") || starts_with(p, "_Adult")) {

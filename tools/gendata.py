@@ -131,8 +131,21 @@ SPAWN_LABELS = {"GanonCastleEntrance_FromInside": "from inside ganon's castle",
                 "KakarikoWindmill_GraveYardSide": "windmill (from graveyard)",
                 "GraveYard_KakarikoWindmillSide": "from kakariko windmill",
                 "Graveyard_Adult/4": "in front of dampe"}
-# spawns left out of the menu: the same place as another ('<map>/<spawn>')
-HIDDEN_SPAWNS = {"Graveyard_Adult/5", "Graveyard_Adult/6"}  # as 4: in front of dampe
+# spawns left out of the menu ('<map>/<spawn>'): the same place as another, or a start point the map's layout
+# doesn't have (the map named in the comment has it, and lists it too)
+HIDDEN_SPAWNS = {"Graveyard_Adult/5", "Graveyard_Adult/6",  # as 4: in front of dampe
+                 "HyruleCastle/GanonCastleEntrance",  # GanonCastle
+                 "GanonCastle/HyruleCastle_Entrance",  # HyruleCastle
+                 "GerudoValley_Child/GerudoValley_FromGerudoFortress",  # GerudoValley_Adult
+                 "Graveyard_Child/GraveYard_KakarikoWindmillSide",  # Graveyard_Adult
+                 "HountedWasteland_Child/HountedWasteland_FromGerudoFortress",  # HountedWasteland_Adult
+                 "HyruleField_Adult/Market_FrontOfHyruleCastle",  # Market_Child
+                 "HyruleField_Child/GerudoFortress_FromGerudoValley",  # GerudoFortress_Adult
+                 "HyruleField_Child/GerudoFortress_FromHountedWasteland",  # GerudoFortress_Adult
+                 "KakarikoVillage_Child/KakarikoWindmill_GraveYardSide",  # KakarikoVillage_Adult(_Alternative)
+                 "ZoraFountain_Adult/ZoraFountain_FromInsideJabuJabuBelly",  # ZoraFountain_Child
+                 "ZoraFountain_Child/ZoraFountain_FromIceCavern",  # ZoraFountain_Adult
+                 "ZoraFountain_Child/ZoraFountain_FromIceCavern_Backdoor"}  # ZoraFountain_Adult
 # warp menu categories, indexed like data.h's WC_* enum
 CATEGORIES = ["overworld (child)", "overworld (adult)", "dungeons", "boss & battle rooms", "other"]
 WC_CHILD, WC_ADULT, WC_DUNGEON, WC_BOSS, WC_OTHER = range(len(CATEGORIES))
@@ -187,9 +200,9 @@ def category(name):
         return WC_DUNGEON
     if name.endswith("Stage") or name in ("BossRushIntervalRoom", "FinalBattleField"):
         return WC_BOSS
-    if name.endswith("_Child"):
+    if name.endswith("_Child") or name == "HyruleCastle":  # HyruleCastle makes Link a child on entry
         return WC_CHILD
-    if "_Adult" in name or name in ("HyruleCastle", "GanonCastle"):
+    if "_Adult" in name or name == "GanonCastle":
         return WC_ADULT
     return WC_OTHER
 
