@@ -46,6 +46,11 @@ const char *const memory_type_names[MW_NTYPES] = { "u8", "s8", "x8", "u16", "s16
                                                    "x32", "f32", "x64" };
 const uint8_t memory_type_size[MW_NTYPES] = { 1, 1, 1, 2, 2, 2, 4, 4, 4, 4, 8 };
 
+bool watch_actor_bound(int id)
+{
+  return id == W_DOOR_CLOSE || drownview_is_watch(id);
+}
+
 bool watch_has(watch_t watch)
 {
   for (int i = 0; i < watch_count; i++)

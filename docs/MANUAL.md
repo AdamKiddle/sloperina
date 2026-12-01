@@ -407,7 +407,7 @@ Under the list:
   day, door closes, drown timer, fade timer, respawn in, drown state, respawn x / y / z. Each can be in the list once. **door closes** is for the
   door chosen in the actor browser (its **close timer watch**), and **drown state**, **drown timer**, **fade timer**
   **respawn in** and **respawn x** / **y** / **z** for the animal chosen there (its **drown timer watches**): added from here, they show
-  **-** until one is.
+  **-** until one is. They're not kept for the next start, since that door or animal will be gone by then.
   **jump height** is the height your last jump set (takeoff + 0.7; FLT_MAX until you jump after a load), which
   the jumpslash launch is limited to. It's always in the list (hide it to keep it off screen).
   **safety** and **safety flags** show the game's safety section, below.
