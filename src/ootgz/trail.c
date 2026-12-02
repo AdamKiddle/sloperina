@@ -71,6 +71,10 @@ static volatile uintptr_t armed_motion;   /* Link's hknpMotion */
 static volatile uint32_t start_frame;     /* frame_counter() at the pull's first substep */
 static uintptr_t slot_now;                /* what's in the slot */
 static uintptr_t armed_cucco;             /* the cucco it armed for */
+/* the cucco the kept capture is of (and its Banc InstanceId, to know it after a memfile load): it's drawn only while
+ * that cucco's switch is on */
+static uintptr_t capture_cucco;
+static uint64_t capture_id;
 
 /* --- what the hold pulls toward: the cucco's own Havok body ---------------------------------------------------
  * The teleport moves the cucco's physics body, not its actor (whose position the lifter keeps at Link's hands), and
@@ -182,8 +186,8 @@ static void trail_step(uintptr_t motion, double x, double y, double z)
     int expected = ARMED;
     if (!__atomic_compare_exchange_n(&state, &expected, CAPTURING, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
       return; /* disarmed meanwhile */
-    n_steps = 0;
-    bodies_ok = 0;
+    __atomic_store_n(&n_steps, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&bodies_ok, 0, __ATOMIC_RELEASE);
     last_step_frame = ~0u;
   }
   uint32_t f = frame_counter() - start_frame;
@@ -395,6 +399,11 @@ void trail_frame(void)
   last_frame = frame;
   int s = __atomic_load_n(&state, __ATOMIC_SEQ_CST);
   static int last_logged = IDLE;
+  if (s == CAPTURING && last_logged != CAPTURING) {
+    capture_cucco = armed_cucco;
+    capture_id = 0;
+    actor_instance_id(armed_cucco, &capture_id);
+  }
   if (s == CAPTURING && last_logged != CAPTURING)
     log_printf("trail: pull started (frame %u)", (unsigned)start_frame);
   last_logged = s;
@@ -444,7 +453,7 @@ void trail_frame(void)
     n_calls = n_link = 0, fastest2 = longest2 = 0, other_motion = 0;
     log_printf("trail: armed (cucco %#lx back in %.0f frames; Link's motion %#lx)", (unsigned long)watched,
                (double)back, (unsigned long)armed_motion);
-  } else if (was == ARMED && s != ARMED && state != CAPTURING) {
+  } else if (was == ARMED && s != ARMED && __atomic_load_n(&state, __ATOMIC_SEQ_CST) != CAPTURING) {
     float fastest = root(fastest2), longest = root(longest2);
     uintptr_t record = cct_motion_record();
     log_printf("trail: disarmed (no pull while it came back): %u calls, %u Link's, fastest %.1f/s, longest step %.3f m;"
@@ -459,9 +468,18 @@ void trail_frame(void)
   }
 }
 
+/* the kept capture's cucco is switched on (found again by its InstanceId after a memfile load) */
+static bool capture_shown(void)
+{
+  for (int i = 0; i < n_own; i++)
+    if (own[i].actor && (own[i].actor == capture_cucco || (capture_id && own[i].id == capture_id)))
+      return true;
+  return false;
+}
+
 bool trail_active(void)
 {
-  return hooked && n_own && n_steps > 0;
+  return hooked && __atomic_load_n(&n_steps, __ATOMIC_ACQUIRE) > 0 && capture_shown();
 }
 
 static int add(float ends[][2][3], uint8_t colours[], int n, int max, const float a[3], const float b[3], uint8_t c)

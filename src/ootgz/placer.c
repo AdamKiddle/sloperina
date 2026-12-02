@@ -570,12 +570,15 @@ static bool door_watched(uintptr_t actor)
 {
   return actor && interactview_door_watched() == actor && watch_has(W_DOOR_CLOSE);
 }
-/* a drowning animal's timers in the watches (drown timer watches: W_DROWN, W_FADE_OUT, W_RESPAWN): on for this one */
+/* a drowning animal's watches (drown timer watches: drownview_is_watch's) in the list: on for this one */
 static bool drown_watched(uintptr_t actor)
 {
-  return actor && drownview_watched() == actor &&
-         (watch_has(W_DROWN_STATE) || watch_has(W_DROWN) || watch_has(W_FADE_OUT) || watch_has(W_RESPAWN) ||
-          watch_has(W_RESPAWN_X) || watch_has(W_RESPAWN_Y) || watch_has(W_RESPAWN_Z));
+  if (!actor || drownview_watched() != actor)
+    return false;
+  for (int i = 0; i < watch_count; i++)
+    if (drownview_is_watch(watch_list[i].id))
+      return true;
+  return false;
 }
 /* an actor's hitbox switches (hitview.h's parts, in order), as scene > environment > hitboxes names them */
 static const char *const hitbox_labels[HV_PARTS] = { "attack hitboxes", "bump boxes", "invincibility", "hurtboxes",

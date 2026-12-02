@@ -49,8 +49,8 @@ bool overlayui_on_gpu(void)
 #define GROUND_FACE_ALPHA 0.24f /* translucent green/red ground shift shading */
 #define GUARD_FACE_ALPHA 0.24f
 #define HIT_FACE_ALPHA 0.30f    /* an attack's or an invincible body's fill (hitview.c) */  /* a guard's sight on the ground (guardview.c) */
-#define TRAIL_FACE_ALPHA 0.85f /* the cucco teleport trail's contact discs (trail.c) */
 #define GUARD_FAR_ALPHA 0.10f   /* ... its alert sight's further band */
+#define TRAIL_FACE_ALPHA 0.85f  /* the cucco teleport trail's contact discs (trail.c) */
 #define MAX_LINES_DRAWN 1400
 #define MAX_GLOWS 500
 

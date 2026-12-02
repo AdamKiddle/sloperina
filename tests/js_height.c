@@ -142,7 +142,7 @@ const char *gd_get_str(int field) { (void)field; return "test"; }
 void airwall_link_text(char *buf, int len) { snprintf(buf, len, "outside"); }
 void interactview_door_text(char *buf, int len) { snprintf(buf, len, "closed"); }
 void drownview_text(int which, char *buf, int len) { (void)which; snprintf(buf, len, "-"); }
-bool drownview_is_watch(int id) { return id >= W_DROWN && id <= W_RESPAWN_Z && id != W_DOOR_CLOSE; }
+bool drownview_is_watch(int id) { return id >= W_DROWN && id <= W_RESPAWN_Z; }
 bool drownview_respawn_point(float out[3]) { (void)out; return false; }
 bool guardview_shown, guardview_paths; /* settings.c saves scene > environment's guards and actors options */
 bool interactview_shown, interactview_parts[IV_PARTS];

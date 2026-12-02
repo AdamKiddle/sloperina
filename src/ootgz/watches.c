@@ -711,9 +711,11 @@ void watch_text(watch_t watch, char *buf, int len)
       break;
     case W_RESPAWN_X: case W_RESPAWN_Y: case W_RESPAWN_Z: {
       float at[3];
-      if (drownview_respawn_point(at) && type == FLOAT_AS_F32) /* one more place than Link's x/y/z */
+      if (!drownview_respawn_point(at))
+        break;
+      if (type == FLOAT_AS_F32) /* one more place than Link's x/y/z */
         snprintf(buf, len, "%.3f", (double)at[watch - W_RESPAWN_X]);
-      else if (drownview_respawn_point(at))
+      else
         float_text(at[watch - W_RESPAWN_X], type, buf, len);
       break;
     }
